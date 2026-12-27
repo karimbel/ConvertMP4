@@ -1,0 +1,19 @@
+# Quand les notes changent, met à jour la page de la dernière Release.
+name: Notes de la Release
+
+on:
+  push:
+    branches: [main]
+    paths: [distribution/release.md]
+
+permissions:
+  contents: write
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release edit "$(gh release view --json tagName --jq .tagName)" --notes-file distribution/release.md

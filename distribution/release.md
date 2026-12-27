@@ -22,6 +22,14 @@ ConvertMP4 regarde ce qui est déjà sur le PC et coche les outils qui manquent,
 | Whisper | écouter la vidéo, pour la traduire | 1,6 Go, ou 2,4 Go sous Windows avec une carte NVIDIA |
 | Ollama et son modèle | traduire | 6,5 Go, ou 20,5 Go avec une carte NVIDIA d'au moins 12 Go |
 
+| Les outils manquants sont cochés | Ceux déjà installés sont décochés |
+| --- | --- |
+| ![Écran d'installation, trois outils cochés avec leur taille](https://raw.githubusercontent.com/karimbel/ConvertMP4/main/docs/installation.png) | ![Écran d'installation, deux outils déjà installés et décochés](https://raw.githubusercontent.com/karimbel/ConvertMP4/main/docs/deja-installes.png) |
+
+| L'installation avance | À la désinstallation, on choisit |
+| --- | --- |
+| ![Installation en cours, à 42 %](https://raw.githubusercontent.com/karimbel/ConvertMP4/main/docs/installation-en-cours.png) | ![Écran de désinstallation, outils à cocher pour les enlever aussi](https://raw.githubusercontent.com/karimbel/ConvertMP4/main/docs/desinstallation.png) |
+
 Pour la désinstaller : **Applications installées** dans les paramètres de Windows. ConvertMP4 demande alors quels outils enlever aussi.
 
 ### Ce qu'elle fait
