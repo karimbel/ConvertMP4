@@ -37,11 +37,7 @@ impl Tools {
         let ffmpeg = get("ffmpeg", true);
         let ffprobe = get("ffprobe", true);
         if !missing.is_empty() {
-            return Err(format!(
-                "Il manque {}. Lancez « {} », fourni avec l'application.",
-                missing.join(", "),
-                if cfg!(windows) { "Installer.cmd" } else { "installer.sh" }
-            ));
+            return Err(format!("il manque {} : lancez convertmp4 --install", missing.join(", ")));
         }
         // yt-dlp cherche lui-même ffmpeg et deno (nécessaire à YouTube) dans le PATH.
         let path = env::join_paths(&dirs).unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default());
@@ -228,26 +224,61 @@ fn hide_window(cmd: &mut Command) {
 #[cfg(not(windows))]
 fn hide_window(_: &mut Command) {}
 
-pub fn install() -> Result<(), String> {
-    if !cfg!(windows) {
-        return Err("lancez plutôt « installer.sh », fourni avec l'application".into());
+/// Met en place, ou à jour, yt-dlp, ffmpeg et deno. `no_window` : sans console, donc sans question.
+#[cfg(windows)]
+pub fn install(no_window: bool) -> Result<(), String> {
+    let mut cmd = Command::new("winget");
+    cmd.args(["install", "--exact", "--id", "yt-dlp.yt-dlp", "--source", "winget"]);
+    if no_window {
+        cmd.args(["--accept-source-agreements", "--accept-package-agreements"])
+            .arg("--disable-interactivity")
+            .stdin(Stdio::null());
+        hide_window(&mut cmd);
     }
-    println!("Installation de yt-dlp (avec ffmpeg et deno) par winget...");
     // winget renvoie aussi un code d'erreur quand tout est déjà à jour : seul le résultat compte.
-    Command::new("winget")
-        .args(["install", "--exact", "--id", "yt-dlp.yt-dlp", "--source", "winget"])
-        .status()
-        .map_err(|e| format!("winget est indisponible : {e}"))?;
-    Tools::find(true, false).map(|_| println!("yt-dlp et ffmpeg sont prêts."))
+    cmd.status().map_err(|_| {
+        "winget est introuvable : installez « Programme d'installation d'application » depuis le \
+         Microsoft Store"
+    })?;
+    check_installed()
 }
 
-/// Dossier de l'exécutable, puis PATH, puis dossiers winget
+/// Sans mot de passe : tout va dans le dossier personnel (voir `own_tools`).
+#[cfg(not(windows))]
+pub fn install(_: bool) -> Result<(), String> {
+    let dir = own_tools().ok_or("le dossier personnel est introuvable")?;
+    crate::create_dir(&dir)?;
+    Command::new("sh")
+        .args(["-c", include_str!("installer.sh")])
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|e| format!("sh : {e}"))?;
+    check_installed()
+}
+
+fn check_installed() -> Result<(), String> {
+    Tools::find(true, false)
+        .map(|_| ())
+        .map_err(|_| "l'installation n'a pas abouti : vérifiez la connexion, puis réessayez".into())
+}
+
+/// Programmes que l'application a téléchargés elle-même, sous Linux.
+#[cfg(not(windows))]
+fn own_tools() -> Option<PathBuf> {
+    let home = PathBuf::from(env::var_os("HOME")?);
+    Some(home.join(".local").join("share").join("ConvertMP4").join("outils"))
+}
+
+/// Dossier de l'exécutable, puis les programmes de `install`, puis PATH, puis dossiers winget
 /// (absents du PATH tant que le terminal n'a pas été rouvert).
 fn search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dir) = env::current_exe().ok().as_deref().and_then(Path::parent) {
         dirs.push(dir.to_path_buf());
     }
+    #[cfg(not(windows))]
+    dirs.extend(own_tools());
     if let Some(path) = env::var_os("PATH") {
         dirs.extend(env::split_paths(&path).filter(|p| p.is_absolute()));
     }

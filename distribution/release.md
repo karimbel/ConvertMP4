@@ -4,17 +4,17 @@ Une cassette VHS qui convertit et/ou traduit vos vidéos. Collez un lien YouTube
 
 ### Windows 10 ou 11
 
-1. Téléchargez le fichier **windows-x64.zip** ci-dessous et décompressez-le.
-2. Double-cliquez sur **Installer.cmd**, une seule fois : il installe yt-dlp, ffmpeg et deno.
-3. Double-cliquez sur **ConvertMP4.exe**.
+Téléchargez **ConvertMP4.exe** ci-dessous et double-cliquez dessus.
 
 L'application n'est pas signée. Si Windows affiche un avertissement, cliquez sur **Informations complémentaires**, puis sur **Exécuter quand même**.
 
 ### Linux (x86-64)
 
-1. Téléchargez le fichier **linux-x64.tar.gz** ci-dessous et décompressez-le.
-2. Dans un terminal, lancez une fois `./installer.sh` : il installe ffmpeg, yt-dlp et deno.
-3. Lancez `./ConvertMP4`.
+Téléchargez **ConvertMP4-linux** ci-dessous, rendez-le exécutable (`chmod +x ConvertMP4-linux`), puis lancez-le.
+
+### La première fois
+
+Au premier lien, l'application propose d'installer ce dont elle a besoin (yt-dlp, ffmpeg et deno, gratuits) : cliquez sur **Installer**.
 
 ### Ce qu'elle fait
 
@@ -22,3 +22,5 @@ L'application n'est pas signée. Si Windows affiche un avertissement, cliquez su
 - Traduit une vidéo en français ou en anglais, avec des sous-titres, sans rien envoyer en ligne. Cette partie est facultative et demande [une installation à part](https://github.com/karimbel/ConvertMP4#pour-la-traduction-facultatif) d'environ 20 Go.
 
 Gratuit, code ouvert, écrit en Rust. Ne téléchargez que des vidéos que vous avez le droit de copier.
+
+[Licences des bibliothèques incluses](https://github.com/karimbel/ConvertMP4/blob/main/distribution/LICENCES-TIERS.txt)

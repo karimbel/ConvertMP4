@@ -15,6 +15,8 @@ use tools::Tools;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stage {
+    /// Mise en place de yt-dlp, ffmpeg et deno.
+    Installing,
     Connecting,
     Downloading(u32),
     Converting(u32),
@@ -26,6 +28,7 @@ pub enum Stage {
 impl fmt::Display for Stage {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
+            Stage::Installing => f.write_str("installation"),
             Stage::Connecting => f.write_str("connexion"),
             Stage::Downloading(percent) => write!(f, "téléchargement {percent} %"),
             Stage::Converting(percent) => write!(f, "conversion {percent} %"),
@@ -43,6 +46,8 @@ pub enum Failure {
     /// Le navigateur est ouvert et verrouille ses cookies.
     BrowserLocked,
     Cancelled,
+    /// yt-dlp ou ffmpeg ne sont pas encore sur ce PC.
+    MissingTools(String),
     Other(String),
 }
 
@@ -65,7 +70,7 @@ impl fmt::Display for Failure {
                  complètement (y compris près de l'horloge), puis relancez",
             ),
             Failure::Cancelled => f.write_str("annulé"),
-            Failure::Other(error) => f.write_str(error),
+            Failure::MissingTools(error) | Failure::Other(error) => f.write_str(error),
         }
     }
 }

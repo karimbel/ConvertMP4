@@ -4,7 +4,7 @@
 
 **Une cassette qui convertit et/ou traduit vos vidéos.**
 
-**[Télécharger pour Windows ou Linux](https://github.com/karimbel/ConvertMP4/releases/latest)**
+**Télécharger : [Windows](https://github.com/karimbel/ConvertMP4/releases/latest/download/ConvertMP4.exe) ou [Linux](https://github.com/karimbel/ConvertMP4/releases/latest/download/ConvertMP4-linux)**
 
 Transforme un lien de réseau social (YouTube, TikTok, Instagram, Facebook, X, Reddit...) ou un fichier vidéo en MP4 H.264 + AAC, lisible partout. Et, si vous voulez, la traduit en français ou en anglais, avec des sous-titres, sans rien envoyer en ligne.
 
@@ -14,47 +14,41 @@ Transforme un lien de réseau social (YouTube, TikTok, Instagram, Facebook, X, R
 
 ### Windows 10 ou 11
 
-1. Téléchargez le fichier `windows-x64.zip` de la [dernière version](https://github.com/karimbel/ConvertMP4/releases/latest) et décompressez-le où vous voulez.
-2. Double-cliquez sur `Installer.cmd`, une seule fois. Il passe par winget pour installer yt-dlp (téléchargement), ffmpeg (conversion) et deno (requis par YouTube).
-3. Double-cliquez sur `ConvertMP4.exe`.
+Téléchargez [ConvertMP4.exe](https://github.com/karimbel/ConvertMP4/releases/latest/download/ConvertMP4.exe) et double-cliquez dessus.
 
 L'application n'est pas signée : si Windows affiche un avertissement, cliquez sur **Informations complémentaires**, puis sur **Exécuter quand même**.
 
-Un site cesse de fonctionner ? Relancez `Installer.cmd` : il met yt-dlp à jour, et c'est souvent suffisant.
-
 ### Linux (x86-64)
 
-1. Téléchargez le fichier `linux-x64.tar.gz` de la [dernière version](https://github.com/karimbel/ConvertMP4/releases/latest) et décompressez-le.
-2. Lancez une fois `./installer.sh` : il installe ffmpeg avec votre gestionnaire de paquets, et place yt-dlp et deno à côté de l'application. Relancez-le pour mettre yt-dlp à jour.
-3. Lancez `./ConvertMP4`.
+Téléchargez [ConvertMP4-linux](https://github.com/karimbel/ConvertMP4/releases/latest/download/ConvertMP4-linux), rendez-le exécutable, puis lancez-le :
+
+```sh
+chmod +x ConvertMP4-linux
+./ConvertMP4-linux
+```
 
 La version Linux est toute nouvelle et n'a pas encore été éprouvée comme celle de Windows : [signalez ce qui ne va pas](https://github.com/karimbel/ConvertMP4/issues). Les polices de Windows n'y étant pas disponibles, l'écriture de l'étiquette est différente des images ci-dessous.
 
+### La première fois
+
+Au premier lien, l'application propose d'installer ce qui lui manque : cliquez sur **Installer**. Elle met en place yt-dlp (téléchargement), ffmpeg (conversion) et deno (requis par YouTube), avec winget sous Windows, dans `~/.local/share/ConvertMP4/outils` sous Linux.
+
+Un site cesse de fonctionner ? Mettre yt-dlp à jour suffit souvent :
+
+- Windows : `winget upgrade yt-dlp.yt-dlp`
+- Linux : `~/.local/share/ConvertMP4/outils/yt-dlp -U`
+
 ### Compiler soi-même
 
-Avec [Rust](https://rustup.rs). Sous Windows, dans PowerShell :
-
-```powershell
-git clone https://github.com/karimbel/ConvertMP4
-cd ConvertMP4
-cargo build --release
-Copy-Item -Force target\release\convertmp4-app.exe ConvertMP4.exe
-.\target\release\convertmp4.exe --install
-```
-
-`--install` fait la même chose que `Installer.cmd`.
-
-Sous Linux :
+Avec [Rust](https://rustup.rs) :
 
 ```sh
 git clone https://github.com/karimbel/ConvertMP4
 cd ConvertMP4
 cargo build --release
-cp target/release/convertmp4-app distribution/ConvertMP4
-cd distribution
-sh installer.sh
-./ConvertMP4
 ```
+
+La fenêtre est `target/release/convertmp4-app`, la ligne de commande `target/release/convertmp4`.
 
 ### Pour la traduction (facultatif)
 

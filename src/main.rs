@@ -34,8 +34,11 @@ fn main() -> ExitCode {
             println!("convertmp4 {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Action::Install => match tools::install() {
-            Ok(()) => ExitCode::SUCCESS,
+        Action::Install => match tools::install(false) {
+            Ok(()) => {
+                println!("yt-dlp et ffmpeg sont prêts.");
+                ExitCode::SUCCESS
+            }
             Err(e) => {
                 eprintln!("Erreur : {e}");
                 ExitCode::FAILURE

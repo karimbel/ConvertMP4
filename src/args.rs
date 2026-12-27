@@ -27,7 +27,7 @@ OPTIONS
                             (sinon : 20 vidéos au plus par lien)
       --cookies <NAVIGATEUR>  utilise votre session (firefox, edge, chrome...)
                             pour les vidéos qui demandent d'être connecté
-      --install             installe ou met à jour yt-dlp et ffmpeg avec winget
+      --install             installe ou met à jour yt-dlp et ffmpeg
   -h, --help                affiche cette aide
   -V, --version             affiche la version
 ";

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use convertmp4::args::{Options, is_url};
-use convertmp4::tools::Tools;
+use convertmp4::tools::{self, Tools};
 use convertmp4::translate::{Lang, subtitles_of, translate};
 use convertmp4::{Failure, Stage, convert_link, default_output_dir};
 use eframe::egui::epaint::text::VariationCoords;
@@ -22,6 +22,10 @@ use eframe::egui::{
 
 use cassette::{INK, Kind, Pictures, RED, Reels};
 use size::Resizer;
+
+/// Les licences des bibliothèques incluses accompagnent le programme, livré seul.
+#[used]
+static LICENCES: &str = include_str!("../../../distribution/LICENCES-TIERS.txt");
 
 fn main() -> eframe::Result {
     let running: Arc<Mutex<Option<Arc<Tools>>>> = Arc::default();
@@ -190,7 +194,7 @@ fn tape_moved(state: &State) -> f32 {
         State::Done(ready) if ready.local => 0.0,
         State::Done(_) => 1.0,
         State::Busy(stage) => match *stage {
-            Stage::Connecting => 0.0,
+            Stage::Installing | Stage::Connecting => 0.0,
             Stage::Downloading(p) | Stage::Converting(p) => p as f32 / 100.0,
             Stage::Transcribing(p) => step(0.0, p),
             Stage::Translating(p) => step(1.0, p),
@@ -308,6 +312,17 @@ impl App {
                 write_note(ui, note);
                 self.show_actions(ui, ready);
             }
+            State::Failed(Failure::MissingTools(_), before) => {
+                let note = Note::new("Première fois ?", INK).line(
+                    "Il faut d'abord installer yt-dlp, ffmpeg et deno, gratuits. \
+                     Comptez quelques minutes.",
+                    3,
+                );
+                write_note(ui, note);
+                if cassette::key(ui, cassette::SINGLE_KEY, "Installer", Kind::Lit, 34.0) {
+                    self.install(ui.ctx(), before.clone());
+                }
+            }
             State::Failed(failure, before) => {
                 let (title, detail) = explain(failure, before.is_some());
                 write_note(ui, Note::new(title, RED).line(&detail, 3));
@@ -320,6 +335,21 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Installe ce qui manque, puis revient à la vidéo ou au lien en attente.
+    fn install(&self, ctx: &egui::Context, before: Option<Ready>) {
+        *self.state.lock().unwrap() = State::Busy(Stage::Installing);
+        let (state, ctx) = (self.state.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = tools::install(true);
+            *state.lock().unwrap() = match (result, before) {
+                (Ok(()), Some(before)) => State::Done(before),
+                (Ok(()), None) => State::Idle,
+                (Err(error), before) => State::Failed(Failure::Other(error), before),
+            };
+            ctx.request_repaint();
+        });
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -372,7 +402,7 @@ impl App {
                 title: "Et voilà !".to_string(),
                 files: vec![file],
                 warning: None,
-            local: false,
+                local: false,
                 translated: Some((source, lang)),
             })
         });
@@ -395,7 +425,7 @@ impl App {
                 ctx.request_repaint();
             };
             let result = Tools::find(needs_download, true)
-                .map_err(Failure::from)
+                .map_err(Failure::MissingTools)
                 .and_then(|tools| {
                     let tools = Arc::new(tools);
                     *running.lock().unwrap() = Some(tools.clone());
@@ -413,6 +443,7 @@ impl App {
 
     fn show_progress(&self, ui: &mut egui::Ui, stage: Stage) {
         let (percent, line) = match stage {
+            Stage::Installing => (None, "Installation de yt-dlp, ffmpeg\net deno : quelques minutes"),
             Stage::Connecting => (None, "Recherche de la vidéo"),
             Stage::Downloading(p) => (Some(p), "Téléchargement"),
             Stage::Converting(p) => (Some(p), "Conversion en MP4"),
@@ -429,7 +460,9 @@ impl App {
             note.title_size = 70.0;
         }
         write_note(ui, note.line(line, 2));
-        if cassette::key(ui, cassette::SINGLE_KEY, "Annuler", Kind::Plain, 34.0)
+        // Une installation va jusqu'au bout.
+        if stage != Stage::Installing
+            && cassette::key(ui, cassette::SINGLE_KEY, "Annuler", Kind::Plain, 34.0)
             && let Some(tools) = self.running.lock().unwrap().clone()
         {
             // taskkill prend un instant : hors du fil d'affichage.
