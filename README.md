@@ -121,7 +121,7 @@ Ne téléchargez que des vidéos que vous avez le droit de copier.
 
 ## Merci à
 
-[yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [Ollama](https://ollama.com) et [egui](https://github.com/emilk/egui). Chacun garde sa propre licence.
+[yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org), [Deno](https://deno.com), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [Ollama](https://ollama.com) et [egui](https://github.com/emilk/egui). Chacun garde sa propre licence.
 
 ## Licence
 
