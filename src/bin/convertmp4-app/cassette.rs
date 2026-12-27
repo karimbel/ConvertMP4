@@ -57,6 +57,12 @@ pub fn bottom_key(place: usize) -> Rect {
     area(70.0 + place as f32 * step, 741.0, 348.0, 90.0)
 }
 
+/// Trois touches au milieu, pour l'installation.
+pub fn middle_key(place: usize) -> Rect {
+    let step = bottom_key(1).left() - bottom_key(0).left();
+    bottom_key(place).translate(vec2(step / 2.0, 0.0))
+}
+
 /// La touche seule, au milieu en bas.
 pub const SINGLE_KEY: Rect = area(630.0, 741.0, 348.0, 90.0);
 
@@ -295,6 +301,35 @@ pub fn selector(ui: &mut egui::Ui, choices: [(&str, bool); 3]) -> Option<usize> 
         }
     }
     clicked
+}
+
+/// Case à cocher sur une ligne de l'étiquette ; `None` : rien à installer. Rend vrai si on clique.
+pub fn check_box(ui: &mut egui::Ui, line: usize, text: &str, checked: Option<bool>) -> bool {
+    let base = TEXT_LINES[line];
+    let side = length(32.0);
+    let square = Rect::from_min_size(pos2(LABEL_LEFT, base - side + length(2.0)), Vec2::splat(side));
+    let row = Rect::from_min_max(square.min, pos2(LABEL_LEFT + LABEL_WIDTH, square.bottom()));
+    let sense = if checked.is_some() { Sense::click() } else { Sense::hover() };
+    let response = ui.interact(row, egui::Id::unique(("case", line)), sense);
+    let ink = if checked.is_some() { INK } else { Color32::from_rgb(0x7D, 0x82, 0x87) };
+    let painter = ui.painter();
+    let round = length(6.0);
+    if checked == Some(true) {
+        painter.rect_filled(square, round, Color32::from_rgb(0x8A, 0x20, 0x49));
+        let at = |h: f32, v: f32| square.min + vec2(h, v) * side;
+        let tick = vec![at(0.22, 0.52), at(0.43, 0.73), at(0.79, 0.29)];
+        painter.add(Shape::line(tick, Stroke::new(length(5.0), Color32::WHITE)));
+    } else {
+        painter.rect_stroke(square, round, Stroke::new(length(3.0), ink), StrokeKind::Inside);
+    }
+    if response.has_focus() || (checked.is_some() && response.hovered()) {
+        let ring = Stroke::new(1.0, Color32::from_rgb(0x8A, 0x20, 0x49));
+        painter.rect_stroke(square.expand(1.5), round, ring, StrokeKind::Outside);
+    }
+    let left = square.right() + length(14.0);
+    let galley = painter.layout_no_wrap(text.to_string(), plain(31.0), ink);
+    write(painter, left, base - length(4.0), galley, ink);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 fn bare_key(

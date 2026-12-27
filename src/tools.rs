@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Mutex, OnceLock};
 
+pub(crate) const NOT_INSTALLED: &str = "les outils de traduction ne sont pas installés";
+pub(crate) const WHISPER_MODEL: &str = "ggml-large-v3-turbo.bin";
+
 /// Emplacements de yt-dlp et ffmpeg, et encodeur H.264 le plus rapide de la machine.
 pub struct Tools {
     ytdlp: PathBuf,
@@ -24,7 +27,7 @@ struct Running {
 impl Tools {
     /// `no_window` : depuis la fenêtre, évite l'apparition de consoles noires.
     pub fn find(needs_download: bool, no_window: bool) -> Result<Self, String> {
-        let dirs = search_dirs();
+        let dirs = search_dirs(true);
         let mut missing = Vec::new();
         let mut get = |name: &str, required: bool| {
             let found = locate(name, &dirs);
@@ -39,49 +42,38 @@ impl Tools {
         if !missing.is_empty() {
             return Err(format!("il manque {} : lancez convertmp4 --install", missing.join(", ")));
         }
+        Ok(Tools { ytdlp, ffmpeg, ffprobe, ..Self::bare(&dirs, no_window) })
+    }
+
+    /// De quoi lancer Ollama, avant même que le reste soit installé.
+    pub(crate) fn local() -> Self {
+        Self::bare(&search_dirs(true), true)
+    }
+
+    fn bare(dirs: &[PathBuf], no_window: bool) -> Self {
         // yt-dlp cherche lui-même ffmpeg et deno (nécessaire à YouTube) dans le PATH.
-        let path = env::join_paths(&dirs).unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default());
-        Ok(Tools {
-            ytdlp,
-            ffmpeg,
-            ffprobe,
+        let path = env::join_paths(dirs).unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default());
+        Tools {
+            ytdlp: PathBuf::new(),
+            ffmpeg: PathBuf::new(),
+            ffprobe: PathBuf::new(),
             path,
             encoder: OnceLock::new(),
             no_window,
             running: Mutex::default(),
-        })
+        }
     }
 
     pub fn ytdlp(&self) -> Command {
         self.command(&self.ytdlp)
     }
 
-    /// Whisper et son modèle, dans « outils/whisper » à côté de l'application
-    /// (ou plus haut, quand elle est lancée depuis target/release).
     pub(crate) fn whisper(&self) -> Result<(PathBuf, PathBuf), String> {
-        let exe = env::current_exe().unwrap_or_default();
-        exe.ancestors()
-            .skip(1)
-            .take(5)
-            .map(|dir| dir.join("outils").join("whisper"))
-            .map(|dir| {
-                let program = dir.join("programme").join("Release");
-                let name = format!("whisper-cli{}", env::consts::EXE_SUFFIX);
-                (program.join(name), dir.join("ggml-large-v3-turbo.bin"))
-            })
-            .find(|(program, model)| program.is_file() && model.is_file())
-            .ok_or_else(|| {
-                "Whisper est introuvable : installez-le dans le dossier « outils » (voir le README)"
-                    .into()
-            })
+        find_whisper(true).ok_or_else(|| NOT_INSTALLED.into())
     }
 
     pub(crate) fn ollama(&self) -> Result<PathBuf, String> {
-        let mut dirs: Vec<PathBuf> = env::split_paths(&self.path).collect();
-        if let Some(local) = env::var_os("LOCALAPPDATA") {
-            dirs.push(PathBuf::from(local).join("Programs").join("Ollama"));
-        }
-        locate("ollama", &dirs).ok_or_else(|| "Ollama n'est pas installé (ollama.com)".into())
+        find_ollama().ok_or_else(|| NOT_INSTALLED.into())
     }
 
     /// curl est fourni avec Windows.
@@ -215,70 +207,51 @@ fn kill_tree(pid: u32) {
 }
 
 #[cfg(windows)]
-fn hide_window(cmd: &mut Command) {
+pub(crate) fn hide_window(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn hide_window(_: &mut Command) {}
+pub(crate) fn hide_window(_: &mut Command) {}
 
-/// Met en place, ou à jour, yt-dlp, ffmpeg et deno. `no_window` : sans console, donc sans question.
-#[cfg(windows)]
-pub fn install(no_window: bool) -> Result<(), String> {
-    let mut cmd = Command::new("winget");
-    cmd.args(["install", "--exact", "--id", "yt-dlp.yt-dlp", "--source", "winget"]);
-    if no_window {
-        cmd.args(["--accept-source-agreements", "--accept-package-agreements"])
-            .arg("--disable-interactivity")
-            .stdin(Stdio::null());
-        hide_window(&mut cmd);
+/// Whisper et son modèle : dossier « outils » à côté de l'application (ou plus haut, quand elle
+/// est lancée depuis target/release), puis celui où elle installe ses outils.
+/// `beside` à faux ignore ceux posés à côté de l'exécutable : ils ne le suivent pas quand on l'installe.
+pub(crate) fn find_whisper(beside: bool) -> Option<(PathBuf, PathBuf)> {
+    let exe = env::current_exe().unwrap_or_default();
+    let beside = exe.ancestors().skip(1).take(if beside { 5 } else { 0 }).map(|dir| dir.join("outils"));
+    beside
+        .chain(crate::install::folder())
+        .map(|dir| dir.join("whisper"))
+        .map(|dir| {
+            let program = dir.join("programme").join("Release");
+            (program.join(format!("whisper-cli{}", env::consts::EXE_SUFFIX)), dir.join(WHISPER_MODEL))
+        })
+        .find(|(program, model)| program.is_file() && model.is_file())
+}
+
+pub(crate) fn find_ollama() -> Option<PathBuf> {
+    let mut dirs = search_dirs(false);
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join("Programs").join("Ollama"));
     }
-    // winget renvoie aussi un code d'erreur quand tout est déjà à jour : seul le résultat compte.
-    cmd.status().map_err(|_| {
-        "winget est introuvable : installez « Programme d'installation d'application » depuis le \
-         Microsoft Store"
-    })?;
-    check_installed()
+    if let Some(dir) = crate::install::folder().map(|dir| dir.join("ollama")) {
+        dirs.push(dir.join("bin"));
+        dirs.push(dir);
+    }
+    locate("ollama", &dirs)
 }
 
-/// Sans mot de passe : tout va dans le dossier personnel (voir `own_tools`).
-#[cfg(not(windows))]
-pub fn install(_: bool) -> Result<(), String> {
-    let dir = own_tools().ok_or("le dossier personnel est introuvable")?;
-    crate::create_dir(&dir)?;
-    Command::new("sh")
-        .args(["-c", include_str!("installer.sh")])
-        .current_dir(&dir)
-        .stdin(Stdio::null())
-        .status()
-        .map_err(|e| format!("sh : {e}"))?;
-    check_installed()
-}
-
-fn check_installed() -> Result<(), String> {
-    Tools::find(true, false)
-        .map(|_| ())
-        .map_err(|_| "l'installation n'a pas abouti : vérifiez la connexion, puis réessayez".into())
-}
-
-/// Programmes que l'application a téléchargés elle-même, sous Linux.
-#[cfg(not(windows))]
-fn own_tools() -> Option<PathBuf> {
-    let home = PathBuf::from(env::var_os("HOME")?);
-    Some(home.join(".local").join("share").join("ConvertMP4").join("outils"))
-}
-
-/// Dossier de l'exécutable, puis les programmes de `install`, puis PATH, puis dossiers winget
+/// `beside` : dossier de l'exécutable, puis les outils installés par l'application, puis PATH, puis dossiers winget
 /// (absents du PATH tant que le terminal n'a pas été rouvert).
-fn search_dirs() -> Vec<PathBuf> {
+pub(crate) fn search_dirs(beside: bool) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(dir) = env::current_exe().ok().as_deref().and_then(Path::parent) {
+    if beside && let Some(dir) = env::current_exe().ok().as_deref().and_then(Path::parent) {
         dirs.push(dir.to_path_buf());
     }
-    #[cfg(not(windows))]
-    dirs.extend(own_tools());
+    dirs.extend(crate::install::folder());
     if let Some(path) = env::var_os("PATH") {
         dirs.extend(env::split_paths(&path).filter(|p| p.is_absolute()));
     }
@@ -314,7 +287,7 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn locate(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn locate(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     let file = format!("{name}{}", env::consts::EXE_SUFFIX);
     dirs.iter().map(|d| d.join(&file)).find(|p| p.is_file())
 }

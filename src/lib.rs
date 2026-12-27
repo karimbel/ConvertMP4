@@ -2,8 +2,10 @@ pub mod args;
 pub mod convert;
 pub mod display;
 pub mod download;
+pub mod install;
 mod reddit;
 mod relay;
+pub mod setup;
 pub mod tools;
 pub mod translate;
 
@@ -15,8 +17,9 @@ use tools::Tools;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stage {
-    /// Mise en place de yt-dlp, ffmpeg et deno.
-    Installing,
+    Removing,
+    /// Mise en place de l'application ou de ses outils.
+    Installing(&'static str, u32),
     Connecting,
     Downloading(u32),
     Converting(u32),
@@ -28,7 +31,8 @@ pub enum Stage {
 impl fmt::Display for Stage {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Stage::Installing => f.write_str("installation"),
+            Stage::Removing => f.write_str("désinstallation"),
+            Stage::Installing(what, percent) => write!(f, "installation de {what} {percent} %"),
             Stage::Connecting => f.write_str("connexion"),
             Stage::Downloading(percent) => write!(f, "téléchargement {percent} %"),
             Stage::Converting(percent) => write!(f, "conversion {percent} %"),
@@ -46,7 +50,7 @@ pub enum Failure {
     /// Le navigateur est ouvert et verrouille ses cookies.
     BrowserLocked,
     Cancelled,
-    /// yt-dlp ou ffmpeg ne sont pas encore sur ce PC.
+    /// Des outils ne sont pas encore sur ce PC.
     MissingTools(String),
     Other(String),
 }

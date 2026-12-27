@@ -6,13 +6,14 @@ mod size;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use convertmp4::args::{Options, is_url};
-use convertmp4::tools::{self, Tools};
+use convertmp4::tools::Tools;
 use convertmp4::translate::{Lang, subtitles_of, translate};
-use convertmp4::{Failure, Stage, convert_link, default_output_dir};
+use convertmp4::{Failure, Stage, convert_link, default_output_dir, install, setup};
 use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
@@ -27,12 +28,36 @@ use size::Resizer;
 #[used]
 static LICENCES: &str = include_str!("../../../distribution/LICENCES-TIERS.txt");
 
+/// Vérifie d'abord ce qui est déjà installé, et propose le reste.
+fn first_state() -> State {
+    let installed = setup::running_installed();
+    // « Sans installer » : l'application reste portable, la question n'est posée qu'une fois.
+    if !installed && install::already_offered() && setup::installed_exe().is_none_or(|exe| !exe.exists())
+    {
+        return State::Idle;
+    }
+    let setup = Setup::new(None, None);
+    let missing = setup.plan.sizes;
+    let ask = missing[0] > 0 || (missing != [0; 3] && !install::already_offered());
+    if !installed || ask { State::Install(setup) } else { State::Idle }
+}
+
 fn main() -> eframe::Result {
     let running: Arc<Mutex<Option<Arc<Tools>>>> = Arc::default();
+    let argument = std::env::args().nth(1).unwrap_or_default();
+    let uninstalling = argument == setup::UNINSTALL;
+    let first = if uninstalling {
+        State::Uninstall([false; 3], install::installed_sizes())
+    } else {
+        first_state()
+    };
+    let state = Arc::new(Mutex::new(first));
+    let stop = Arc::new(AtomicBool::new(false));
     let app = App {
         // Un lien passé en argument pré-remplit le champ.
-        url: std::env::args().nth(1).unwrap_or_default(),
-        state: Arc::new(Mutex::new(State::Idle)),
+        url: if uninstalling { String::new() } else { argument },
+        state: state.clone(),
+        stop: stop.clone(),
         running: running.clone(),
         quality: Quality::FullHd,
         focused: false,
@@ -67,6 +92,16 @@ fn main() -> eframe::Result {
     if let Some(tools) = running.lock().unwrap().take() {
         tools.cancel();
     }
+    stop.store(true, Ordering::Relaxed);
+    let limit = Instant::now() + Duration::from_secs(3);
+    while matches!(*state.lock().unwrap(), State::Busy(Stage::Installing(..)))
+        && Instant::now() < limit
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if matches!(*state.lock().unwrap(), State::Removed) {
+        setup::erase_later();
+    }
     result
 }
 
@@ -75,8 +110,42 @@ enum State {
     Idle,
     Busy(Stage),
     Done(Ready),
+    /// Des outils manquent : on coche ce qu'il faut installer.
+    Install(Setup),
+    /// Lignes cochées, et place à récupérer pour chacune (Mo).
+    Uninstall([bool; 3], [u64; 3]),
+    Removed,
     /// L'échec, et la vidéo sur laquelle on travaillait s'il y en avait une.
     Failed(Failure, Option<Ready>),
+}
+
+#[derive(Clone)]
+struct Setup {
+    plan: install::Plan,
+    choice: [bool; 3],
+    error: Option<String>,
+    /// L'application elle-même est à installer.
+    with_app: bool,
+    /// La vidéo à retrouver ensuite.
+    before: Option<Ready>,
+}
+
+impl Setup {
+    /// Coche ce qui manque ; ce qui est déjà installé reste décoché.
+    fn new(before: Option<Ready>, error: Option<String>) -> Self {
+        let with_app = !setup::running_installed();
+        let plan = install::Plan::check();
+        let choice = plan.sizes.map(|size| size > 0);
+        Setup { plan, choice, error, with_app, before }
+    }
+}
+
+/// « 276 Mo » ou « 2,4 Go ».
+fn size_text(size: u64) -> String {
+    match size {
+        0..1_000 => format!("{size} Mo"),
+        _ => format!("{:.1} Go", size as f64 / 1_000.0).replace('.', ","),
+    }
 }
 
 /// Vidéo affichée avec ses boutons.
@@ -134,6 +203,8 @@ struct App {
     url: String,
     state: Arc<Mutex<State>>,
     running: Arc<Mutex<Option<Arc<Tools>>>>,
+    /// Interrompt l'installation.
+    stop: Arc<AtomicBool>,
     quality: Quality,
     focused: bool,
     was_busy: bool,
@@ -177,7 +248,8 @@ impl eframe::App for App {
             pictures.sharpen(ui.ctx());
             cassette::draw(ui.painter(), pictures, &self.reels);
             cassette::window_buttons(ui);
-            ui.add_enabled_ui(!busy, |ui| {
+            let leaving = matches!(state, State::Uninstall(..) | State::Removed);
+            ui.add_enabled_ui(!busy && !leaving, |ui| {
                 self.show_slot(ui);
                 self.show_quality(ui);
             });
@@ -190,12 +262,13 @@ impl eframe::App for App {
 fn tape_moved(state: &State) -> f32 {
     let step = |done: f32, p: u32| (done + p as f32 / 100.0) / 3.0;
     match state {
-        State::Idle | State::Failed(..) => 0.0,
+        State::Idle | State::Install(_) | State::Failed(..) => 0.0,
+        State::Uninstall(..) | State::Removed => 0.0,
         State::Done(ready) if ready.local => 0.0,
         State::Done(_) => 1.0,
         State::Busy(stage) => match *stage {
-            Stage::Installing | Stage::Connecting => 0.0,
-            Stage::Downloading(p) | Stage::Converting(p) => p as f32 / 100.0,
+            Stage::Removing | Stage::Connecting => 0.0,
+            Stage::Installing(_, p) | Stage::Downloading(p) | Stage::Converting(p) => p as f32 / 100.0,
             Stage::Transcribing(p) => step(0.0, p),
             Stage::Translating(p) => step(1.0, p),
             Stage::Burning(p) => step(2.0, p),
@@ -206,7 +279,8 @@ fn tape_moved(state: &State) -> f32 {
 impl App {
     /// Vidéo glissée dans la fenêtre, ou lien collé n'importe où.
     fn receive(&mut self, ui: &mut egui::Ui) {
-        if matches!(*self.state.lock().unwrap(), State::Busy(_)) {
+        let state = self.state.lock().unwrap().clone();
+        if matches!(state, State::Busy(_) | State::Uninstall(..) | State::Removed) {
             return;
         }
         let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
@@ -312,15 +386,14 @@ impl App {
                 write_note(ui, note);
                 self.show_actions(ui, ready);
             }
-            State::Failed(Failure::MissingTools(_), before) => {
-                let note = Note::new("Première fois ?", INK).line(
-                    "Il faut d'abord installer yt-dlp, ffmpeg et deno, gratuits. \
-                     Comptez quelques minutes.",
-                    3,
-                );
+            State::Install(setup) => self.show_install(ui, setup),
+            State::Uninstall(choice, sizes) => self.show_uninstall(ui, *choice, *sizes),
+            State::Removed => {
+                let note = Note::new("C'est désinstallé", INK)
+                    .line("Vos vidéos sont toujours là,\nrien n'y a été touché.", 2);
                 write_note(ui, note);
-                if cassette::key(ui, cassette::SINGLE_KEY, "Installer", Kind::Lit, 34.0) {
-                    self.install(ui.ctx(), before.clone());
+                if cassette::key(ui, cassette::SINGLE_KEY, "Fermer", Kind::Lit, 34.0) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
             State::Failed(failure, before) => {
@@ -337,19 +410,119 @@ impl App {
         }
     }
 
-    /// Installe ce qui manque, puis revient à la vidéo ou au lien en attente.
-    fn install(&self, ctx: &egui::Context, before: Option<Ready>) {
-        *self.state.lock().unwrap() = State::Busy(Stage::Installing);
-        let (state, ctx) = (self.state.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let result = tools::install(true);
-            *state.lock().unwrap() = match (result, before) {
-                (Ok(()), Some(before)) => State::Done(before),
-                (Ok(()), None) => State::Idle,
-                (Err(error), before) => State::Failed(Failure::Other(error), before),
+    /// Annonce ce qui manque, avec sa taille ; rien ne s'installe sans un clic.
+    fn show_install(&mut self, ui: &mut egui::Ui, setup: &Setup) {
+        let mut setup = setup.clone();
+        if let Some(error) = &setup.error {
+            write_note(ui, Note::new("Ça n'a pas marché", RED).line(&capitalized(error), 3));
+            if cassette::key(ui, cassette::SINGLE_KEY, "Continuer", Kind::Lit, 34.0) {
+                *self.state.lock().unwrap() = State::Install(Setup::new(setup.before, None));
+            }
+            return;
+        }
+        let total = setup.plan.total(setup.choice);
+        let lacking = setup.plan.lacking(setup.choice);
+        let title = if lacking > 0 {
+            Note::new(&format!("Disque : il manque {}", size_text(lacking)), RED)
+        } else if total == 0 {
+            let nothing = if setup.with_app { "Installer ConvertMP4 ?" } else { "Rien à installer" };
+            Note::new(nothing, INK)
+        } else {
+            Note::new(&format!("À installer : {}", size_text(total)), INK)
+        };
+        write_note(ui, title);
+        for (i, name) in install::PARTS.iter().enumerate() {
+            let size = setup.plan.sizes[i];
+            let (text, checked) = match size {
+                0 => (format!("{name} : déjà installé"), None),
+                _ => (format!("{name} : {}", size_text(size)), Some(setup.choice[i])),
             };
-            ctx.request_repaint();
+            if cassette::check_box(ui, i, &text, checked) {
+                setup.choice[i] = !setup.choice[i];
+                *self.state.lock().unwrap() = State::Install(setup.clone());
+            }
+        }
+        let ready = (total > 0 || setup.with_app) && lacking == 0;
+        let go = ui.add_enabled_ui(ready, |ui| {
+            cassette::key(ui, cassette::middle_key(0), "Installer", Kind::Lit, 34.0)
         });
+        if go.inner {
+            self.install(ui.ctx(), &setup);
+        }
+        let skip = if setup.with_app { "Sans installer" } else { "Plus tard" };
+        if cassette::key(ui, cassette::middle_key(1), skip, Kind::Plain, 34.0) {
+            install::remember_offer();
+            *self.state.lock().unwrap() = setup.before.map_or(State::Idle, State::Done);
+        }
+        if cassette::key(ui, cassette::middle_key(2), "En savoir plus", Kind::Plain, 34.0) {
+            browse("https://github.com/karimbel/ConvertMP4#installation");
+        }
+    }
+
+    /// Installe ce qui est coché, puis revient à la vidéo ou au lien en attente.
+    fn install(&self, ctx: &egui::Context, setup: &Setup) {
+        *self.state.lock().unwrap() = State::Busy(Stage::Installing("", 0));
+        self.stop.store(false, Ordering::Relaxed);
+        let (state, stop, ctx) = (self.state.clone(), self.stop.clone(), ctx.clone());
+        let (choice, before, with_app) = (setup.choice, setup.before.clone(), setup.with_app);
+        let waiting = match before.as_ref().and_then(|ready| ready.files.first()) {
+            Some(file) => file.display().to_string(),
+            None => self.url.trim().to_string(),
+        };
+        std::thread::spawn(move || {
+            let set = |new: State| {
+                *state.lock().unwrap() = new;
+                ctx.request_repaint();
+            };
+            let result = install::install(choice, false, &stop, &|what, percent| {
+                set(State::Busy(Stage::Installing(what, percent)));
+            });
+            let result = result.and_then(|()| if with_app { setup::install_app() } else { Ok(()) });
+            set(match result {
+                Ok(()) => {
+                    install::remember_offer();
+                    if with_app {
+                        // La version installée prend le relais.
+                        setup::open_installed(&waiting);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    before.map_or(State::Idle, State::Done)
+                }
+                Err(error) => {
+                    let error = Some(error).filter(|error| error != install::CANCELLED);
+                    State::Install(Setup::new(before, error))
+                }
+            });
+        });
+    }
+
+    /// Demande quels outils partent avec l'application ; rien n'est coché d'avance.
+    fn show_uninstall(&mut self, ui: &mut egui::Ui, mut choice: [bool; 3], sizes: [u64; 3]) {
+        write_note(ui, Note::new("Enlever aussi :", INK));
+        for (i, name) in install::PARTS.iter().enumerate() {
+            let (text, checked) = match sizes[i] {
+                0 => (format!("{name} : rien"), None),
+                size => (format!("{name} : {}", size_text(size)), Some(choice[i])),
+            };
+            if cassette::check_box(ui, i, &text, checked) {
+                choice[i] = !choice[i];
+                *self.state.lock().unwrap() = State::Uninstall(choice, sizes);
+            }
+        }
+        if cassette::key(ui, cassette::bottom_key(1), "Désinstaller", Kind::Lit, 34.0) {
+            *self.state.lock().unwrap() = State::Busy(Stage::Removing);
+            let (state, ctx) = (self.state.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                *state.lock().unwrap() = match setup::uninstall(choice) {
+                    Ok(()) => State::Removed,
+                    Err(error) => State::Failed(Failure::Other(error), None),
+                };
+                ctx.request_repaint();
+            });
+        }
+        if cassette::key(ui, cassette::bottom_key(2), "Annuler", Kind::Plain, 34.0) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -436,14 +609,20 @@ impl App {
                 (Ok(ready), _) => State::Done(ready),
                 (Err(Failure::Cancelled), Some(before)) => State::Done(before),
                 (Err(Failure::Cancelled), None) => State::Idle,
+                (Err(Failure::MissingTools(_)), before) => State::Install(Setup::new(before, None)),
                 (Err(failure), before) => State::Failed(failure, before),
             });
         });
     }
 
     fn show_progress(&self, ui: &mut egui::Ui, stage: Stage) {
+        let installing;
         let (percent, line) = match stage {
-            Stage::Installing => (None, "Installation de yt-dlp, ffmpeg\net deno : quelques minutes"),
+            Stage::Installing(what, p) => {
+                installing = format!("Installation : {what}\nLaissez la fenêtre ouverte.");
+                (Some(p), installing.as_str())
+            }
+            Stage::Removing => (None, "Désinstallation"),
             Stage::Connecting => (None, "Recherche de la vidéo"),
             Stage::Downloading(p) => (Some(p), "Téléchargement"),
             Stage::Converting(p) => (Some(p), "Conversion en MP4"),
@@ -460,10 +639,12 @@ impl App {
             note.title_size = 70.0;
         }
         write_note(ui, note.line(line, 2));
-        // Une installation va jusqu'au bout.
-        if stage != Stage::Installing
-            && cassette::key(ui, cassette::SINGLE_KEY, "Annuler", Kind::Plain, 34.0)
-            && let Some(tools) = self.running.lock().unwrap().clone()
+        if stage == Stage::Removing
+            || !cassette::key(ui, cassette::SINGLE_KEY, "Annuler", Kind::Plain, 34.0) {
+            return;
+        }
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(tools) = self.running.lock().unwrap().clone()
         {
             // taskkill prend un instant : hors du fil d'affichage.
             std::thread::spawn(move || tools.cancel());
@@ -642,6 +823,12 @@ fn edit(file: &Path) {
     open(file);
 }
 
+/// Ouvre une page dans le navigateur.
+fn browse(url: &str) {
+    let program = if cfg!(windows) { "explorer.exe" } else { "xdg-open" };
+    let _ = Command::new(program).arg(url).spawn();
+}
+
 /// Le champ contient un fichier du PC plutôt qu'un lien.
 fn is_path(text: &str) -> bool {
     text.contains('\\') || text.trim_start().starts_with('/')
@@ -724,7 +911,13 @@ fn fonts() -> FontDefinitions {
 
 #[cfg(test)]
 mod tests {
-    use super::{local_file, normalize};
+    use super::{local_file, normalize, size_text};
+
+    #[test]
+    fn sizes_are_readable() {
+        assert_eq!(size_text(276), "276 Mo");
+        assert_eq!(size_text(23_180), "23,2 Go");
+    }
 
     #[test]
     fn links_are_normalized() {

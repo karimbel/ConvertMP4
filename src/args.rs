@@ -27,7 +27,8 @@ OPTIONS
                             (sinon : 20 vidéos au plus par lien)
       --cookies <NAVIGATEUR>  utilise votre session (firefox, edge, chrome...)
                             pour les vidéos qui demandent d'être connecté
-      --install             installe ou met à jour yt-dlp et ffmpeg
+      --install             installe yt-dlp, ffmpeg et deno, ou met yt-dlp à jour
+      --install-all         installe aussi les outils de traduction (8 à 23 Go)
   -h, --help                affiche cette aide
   -V, --version             affiche la version
 ";
@@ -63,7 +64,7 @@ pub struct Options {
 pub enum Action {
     Help,
     Version,
-    Install,
+    Install { translation: bool },
     Run(Options),
 }
 
@@ -88,7 +89,8 @@ pub fn parse(argv: &[String]) -> Result<Action, String> {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Action::Help),
             "-V" | "--version" => return Ok(Action::Version),
-            "--install" => return Ok(Action::Install),
+            "--install" => return Ok(Action::Install { translation: false }),
+            "--install-all" => return Ok(Action::Install { translation: true }),
             "-o" | "--output" => opts.output = Some(PathBuf::from(value()?)),
             "-j" | "--jobs" => {
                 opts.jobs = positive(arg, &value()?)? as usize;

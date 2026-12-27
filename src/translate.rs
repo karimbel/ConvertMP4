@@ -11,11 +11,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::convert::{self, Media};
-use crate::tools::Tools;
+use crate::tools::{NOT_INSTALLED, Tools};
 use crate::{Failure, Stage};
 
 /// Du meilleur au plus léger ; le premier installé est utilisé.
-const MODELS: [&str; 2] = ["gemma4:26b", "qwen2.5:7b"];
+pub(crate) const MODELS: [&str; 2] = ["gemma4:26b", "qwen2.5:7b"];
 const OLLAMA: &str = "127.0.0.1:11434";
 const BATCH: usize = 12;
 
@@ -87,7 +87,11 @@ pub fn translate(
     status(Stage::Transcribing(0));
 
     let run = || -> Result<PathBuf, String> {
-        let absolute = |p: &Path| std::path::absolute(p).map_err(|e| e.to_string());
+        // Le dossier d'un fichier donné sans chemin est vide : c'est le dossier courant.
+        let absolute = |p: &Path| {
+            let p = if p.as_os_str().is_empty() { Path::new(".") } else { p };
+            std::path::absolute(p).map_err(|e| e.to_string())
+        };
         let (video, dir) = (absolute(video)?, absolute(dir)?);
         let stem = video.file_stem().unwrap_or_default().to_string_lossy();
         let target = dir.join(format!("{stem} {}.mp4", lang.code().to_uppercase()));
@@ -109,6 +113,8 @@ pub fn translate(
     run().map_err(|e| {
         if tools.is_cancelled() {
             Failure::Cancelled
+        } else if e == NOT_INSTALLED {
+            Failure::MissingTools(e)
         } else {
             Failure::Other(e)
         }
@@ -246,6 +252,9 @@ impl<'a> Server<'a> {
             });
         }
         let mut cmd = tools.command(&tools.ollama()?);
+        if let Some(dir) = own_models() {
+            cmd.env("OLLAMA_MODELS", dir);
+        }
         cmd.arg("serve").stdout(Stdio::null()).stderr(Stdio::null());
         let child = tools
             .spawn(&mut cmd)
@@ -278,6 +287,81 @@ impl Drop for Server<'_> {
 fn is_listening() -> bool {
     let address: SocketAddr = OLLAMA.parse().unwrap();
     TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok()
+}
+
+/// Dossier des modèles de l'Ollama installé par l'application ; `None` si on utilise celui de
+/// l'utilisateur, ou des modèles déjà présents dans le dossier habituel.
+pub(crate) fn own_models() -> Option<PathBuf> {
+    let own = crate::install::folder()?;
+    let ours = crate::tools::find_ollama().is_none_or(|path| path.starts_with(&own));
+    (ours && !usual_models().is_some_and(|dir| has_model(&dir))).then(|| own.join("modeles"))
+}
+
+/// Un des modèles est-il déjà sur ce PC ? Sans lancer Ollama.
+pub(crate) fn model_installed() -> bool {
+    own_models().or_else(usual_models).is_some_and(|dir| has_model(&dir))
+}
+
+fn has_model(dir: &Path) -> bool {
+    let library = dir.join("manifests").join("registry.ollama.ai").join("library");
+    MODELS.iter().any(|name| library.join(name.replace(':', "/")).is_file())
+}
+
+fn usual_models() -> Option<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    std::env::var_os("OLLAMA_MODELS")
+        .map(PathBuf::from)
+        .or_else(|| home.map(|home| PathBuf::from(home).join(".ollama").join("models")))
+}
+
+/// Enlève un modèle que l'application avait ajouté à l'Ollama de l'utilisateur.
+pub(crate) fn remove_model(model: &str, tools: &Tools) -> Result<(), String> {
+    let _server = Server::open(tools)?;
+    let mut cmd = tools.command(Path::new("curl"));
+    cmd.args(["--silent", "--noproxy", "*", "--request", "DELETE", "--data-binary"])
+        .arg(json!({ "model": model }).to_string())
+        .arg(format!("http://{OLLAMA}/api/delete"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = tools.spawn(&mut cmd).map_err(|e| format!("curl : {e}"))?;
+    tools.wait(&mut child).map(|_| ())
+}
+
+/// Télécharge un modèle avec Ollama ; reprend là où un essai précédent s'est arrêté.
+pub(crate) fn pull(
+    big: bool,
+    tools: &Tools,
+    on_bytes: &dyn Fn(u64) -> bool,
+) -> Result<(), String> {
+    let _server = Server::open(tools)?;
+    let body = json!({ "model": MODELS[if big { 0 } else { 1 }] }).to_string();
+    let mut cmd = tools.command(Path::new("curl"));
+    cmd.args(["--silent", "--no-buffer", "--noproxy", "*", "--data-binary", &body])
+        .arg(format!("http://{OLLAMA}/api/pull"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = tools.spawn(&mut cmd).map_err(|e| format!("curl : {e}"))?;
+    let mut layers = std::collections::HashMap::new();
+    let mut result = Err("le modèle de traduction n'a pas pu être téléchargé".to_string());
+    for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+        let Ok(news) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if let (Some(layer), Some(done)) = (news["digest"].as_str(), news["completed"].as_u64()) {
+            // Ollama recommence parfois un morceau : l'avancement affiché ne recule pas.
+            let best = layers.entry(layer.to_string()).or_insert(0);
+            *best = done.max(*best);
+        }
+        if news["status"] == "success" {
+            result = Ok(());
+        }
+        if !on_bytes(layers.values().sum()) {
+            tools.stop(&mut child);
+            return result;
+        }
+    }
+    tools.wait(&mut child)?;
+    result
 }
 
 struct Chat<'a> {
@@ -349,7 +433,7 @@ fn ask_ollama(
             let models = installed["models"].as_array();
             models.is_some_and(|m| m.iter().any(|m| m["name"] == *name))
         })
-        .ok_or_else(|| format!("aucun modèle de traduction : lancez « ollama pull {} »", MODELS[1]))?;
+        .ok_or(NOT_INSTALLED)?;
 
     let mut chat = Chat {
         model,

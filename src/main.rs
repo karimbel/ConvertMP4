@@ -2,12 +2,13 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use convertmp4::args::{self, Action, Input, Options};
 use convertmp4::display::Display;
-use convertmp4::tools::{self, Tools};
+use convertmp4::install;
+use convertmp4::tools::Tools;
 use convertmp4::translate::translate;
 use convertmp4::{Failure, Stage, convert, convert_link, create_dir, default_output_dir};
 
@@ -34,9 +35,14 @@ fn main() -> ExitCode {
             println!("convertmp4 {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Action::Install => match tools::install(false) {
+        Action::Install { translation } => match install::install(
+            [true, translation, translation],
+            true,
+            &AtomicBool::new(false),
+            &|what, percent| print!("\r{percent} % : {what}          "),
+        ) {
             Ok(()) => {
-                println!("yt-dlp et ffmpeg sont prêts.");
+                println!("\rTout est prêt.              ");
                 ExitCode::SUCCESS
             }
             Err(e) => {

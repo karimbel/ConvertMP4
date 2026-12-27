@@ -14,13 +14,13 @@ Transforme un lien de réseau social (YouTube, TikTok, Instagram, Facebook, X, R
 
 ### Windows 10 ou 11
 
-Téléchargez [ConvertMP4.exe](https://github.com/karimbel/ConvertMP4/releases/latest/download/ConvertMP4.exe) et double-cliquez dessus.
+Téléchargez [ConvertMP4.exe](https://github.com/karimbel/ConvertMP4/releases/latest/download/ConvertMP4.exe), double-cliquez dessus, puis cliquez sur **Installer**. ConvertMP4 s'ouvre tout seul, et vous le retrouvez ensuite dans le menu Démarrer. Aucun compte administrateur n'est demandé.
 
 L'application n'est pas signée : si Windows affiche un avertissement, cliquez sur **Informations complémentaires**, puis sur **Exécuter quand même**.
 
 ### Linux (x86-64)
 
-Téléchargez [ConvertMP4-linux](https://github.com/karimbel/ConvertMP4/releases/latest/download/ConvertMP4-linux), rendez-le exécutable, puis lancez-le :
+Téléchargez [ConvertMP4-linux](https://github.com/karimbel/ConvertMP4/releases/latest/download/ConvertMP4-linux), rendez-le exécutable, lancez-le, puis cliquez sur **Installer** :
 
 ```sh
 chmod +x ConvertMP4-linux
@@ -29,22 +29,31 @@ chmod +x ConvertMP4-linux
 
 La version Linux est toute nouvelle et n'a pas encore été éprouvée comme celle de Windows : [signalez ce qui ne va pas](https://github.com/karimbel/ConvertMP4/issues). Les polices de Windows n'y étant pas disponibles, l'écriture de l'étiquette est différente des images ci-dessous.
 
-### La première fois
+### Les outils à cocher
 
-Au premier lien, l'application propose d'installer ce qui lui manque : cliquez sur **Installer**. Elle met en place yt-dlp (téléchargement), ffmpeg (conversion) et deno (requis par YouTube), avec winget sous Windows, dans `~/.local/share/ConvertMP4/outils` sous Linux.
+ConvertMP4 regarde d'abord quels outils sont déjà sur le PC. Ceux qui manquent sont cochés, avec leur taille ; décochez ce que vous ne voulez pas.
+
+| Case | À quoi ça sert | Taille |
+| --- | --- | --- |
+| yt-dlp, ffmpeg, deno | télécharger et convertir | 0,3 Go sous Windows, 0,2 Go sous Linux |
+| Whisper | écouter la vidéo, pour la traduire | 1,6 Go, ou 2,4 Go sous Windows avec une carte NVIDIA |
+| Ollama et son modèle | traduire | 6,5 Go, ou 20,5 Go avec une carte NVIDIA d'au moins 12 Go |
+
+Tout est gratuit et vient des pages officielles de ces projets. Si la place manque sur le disque, l'application le signale avant de commencer. Un téléchargement interrompu peut être relancé. Les outils laissés de côté sont proposés de nouveau quand vous en avez besoin, par exemple en cliquant sur **Traduire en français**.
+
+**Sans installer** ouvre l'application telle quelle, pour l'utiliser depuis une clé USB par exemple.
 
 Un site cesse de fonctionner ? Mettre yt-dlp à jour suffit souvent :
 
-- Windows : `winget upgrade yt-dlp.yt-dlp`
+- Windows : `& "$env:LOCALAPPDATA\ConvertMP4\outils\yt-dlp.exe" -U` dans PowerShell
 - Linux : `~/.local/share/ConvertMP4/outils/yt-dlp -U`
 
-### Portable
+### Désinstaller
 
-ConvertMP4 ne s'installe pas : c'est un seul fichier, qui s'ouvre directement, même depuis une clé USB. Pour l'enlever, supprimez-le.
+- Windows : **Paramètres**, **Applications**, **Applications installées**, ConvertMP4, **Désinstaller**.
+- Linux : clic droit sur ConvertMP4 dans le menu des applications, **Désinstaller**.
 
-Seuls ses outils s'installent sur le PC, une fois, avec le bouton **Installer**. Pour s'en passer sous Windows, placez `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe` et `deno.exe` dans le même dossier que `ConvertMP4.exe` : l'application regarde d'abord à côté d'elle.
-
-Elle retient seulement la taille de la fenêtre, dans `%LOCALAPPDATA%\ConvertMP4` sous Windows et `~/.local/share/ConvertMP4` sous Linux. La traduction, elle, n'est pas portable : elle demande Ollama, installé sur le PC.
+ConvertMP4 demande quels outils enlever aussi. Il ne propose que ceux qu'il a installés lui-même, et ne touche jamais à vos vidéos.
 
 ### Compiler soi-même
 
@@ -57,22 +66,6 @@ cargo build --release
 ```
 
 La fenêtre est `target/release/convertmp4-app`, la ligne de commande `target/release/convertmp4`.
-
-### Pour la traduction (facultatif)
-
-Comptez environ 20 Go de disque ; une carte NVIDIA est vivement conseillée.
-
-1. Téléchargez [whisper.cpp](https://github.com/ggml-org/whisper.cpp/releases) : `whisper-cublas-12.4.0-bin-x64.zip` avec une carte NVIDIA, sinon `whisper-bin-x64.zip`. Décompressez-le dans `outils\whisper\programme`.
-2. Téléchargez le modèle [ggml-large-v3-turbo.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin) dans `outils\whisper`.
-3. Installez [Ollama](https://ollama.com), puis lancez `ollama pull gemma4:26b`, ou `ollama pull qwen2.5:7b` pour un PC plus modeste.
-
-```text
-ConvertMP4.exe
-outils\whisper\ggml-large-v3-turbo.bin
-outils\whisper\programme\Release\whisper-cli.exe
-```
-
-Sous Linux, compilez whisper.cpp et placez le programme obtenu ici : `outils/whisper/programme/Release/whisper-cli`. Le reste est identique.
 
 ## Utilisation
 
@@ -96,7 +89,7 @@ Quand la vidéo est prête, cliquez sur **Traduire en français** ou **Traduire 
 
 Pour corriger une phrase : **Corriger le texte**, enregistrez, puis **Refaire la vidéo**. Supprimez le `.srt` pour refaire la traduction depuis le début.
 
-Tout se passe sur le PC : Whisper (dossier `outils`, à garder à côté de l'application) écrit ce qui est dit, Ollama traduit avec `gemma4:26b`, ou `qwen2.5:7b` à défaut. Comptez 2 minutes pour une vidéo de 3 minutes.
+Tout se passe sur le PC : Whisper écrit ce qui est dit, Ollama traduit avec `gemma4:26b` si la carte graphique le permet, sinon avec `qwen2.5:7b`, moins précis. Avec une carte NVIDIA, comptez 2 minutes pour une vidéo de 3 minutes ; sans carte graphique, c'est nettement plus long.
 
 ## Ligne de commande
 
