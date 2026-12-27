@@ -38,6 +38,14 @@ Un site cesse de fonctionner ? Mettre yt-dlp à jour suffit souvent :
 - Windows : `winget upgrade yt-dlp.yt-dlp`
 - Linux : `~/.local/share/ConvertMP4/outils/yt-dlp -U`
 
+### Portable
+
+ConvertMP4 ne s'installe pas : c'est un seul fichier, qui s'ouvre directement, même depuis une clé USB. Pour l'enlever, supprimez-le.
+
+Seuls ses outils s'installent sur le PC, une fois, avec le bouton **Installer**. Pour s'en passer sous Windows, placez `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe` et `deno.exe` dans le même dossier que `ConvertMP4.exe` : l'application regarde d'abord à côté d'elle.
+
+Elle retient seulement la taille de la fenêtre, dans `%LOCALAPPDATA%\ConvertMP4` sous Windows et `~/.local/share/ConvertMP4` sous Linux. La traduction, elle, n'est pas portable : elle demande Ollama, installé sur le PC.
+
 ### Compiler soi-même
 
 Avec [Rust](https://rustup.rs) :
