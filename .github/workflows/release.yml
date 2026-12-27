@@ -48,7 +48,3 @@ jobs:
           path: fichiers
           merge-multiple: true
       - run: gh release create "$GITHUB_REF_NAME" fichiers/ConvertMP4.exe fichiers/ConvertMP4-linux --verify-tag --title "ConvertMP4 ${GITHUB_REF_NAME#v}" --notes-file distribution/release.md
-      # Une seule fois : retire les archives de la version 0.1.0, remplacées par les deux exécutables.
-      - run: |
-          gh release delete-asset v0.1.0 ConvertMP4-0.1.0-windows-x64.zip --yes
-          gh release delete-asset v0.1.0 ConvertMP4-0.1.0-linux-x64.tar.gz --yes
