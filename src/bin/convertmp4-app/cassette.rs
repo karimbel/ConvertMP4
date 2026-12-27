@@ -45,6 +45,8 @@ pub const LABEL_WIDTH: f32 = length(530.0);
 /// Lignes imprimées de l'étiquette : celle du titre, puis celles du texte.
 pub const TITLE_LINE: f32 = y(425.0);
 pub const TEXT_LINES: [f32; 3] = [y(472.0), y(520.0), y(568.0)];
+/// Cases à cocher : une ligne de plus que le texte, là où se trouve sinon le choix de la qualité.
+const BOX_LINES: [f32; 4] = [TEXT_LINES[0], TEXT_LINES[1], TEXT_LINES[2], y(616.0)];
 const SELECTOR: Rect = area(644.0, 603.0, 430.0, 58.0);
 const LEFT_REEL: Pos2 = pos2(x(412.0), y(488.0));
 const RIGHT_REEL: Pos2 = pos2(x(1187.0), y(488.0));
@@ -163,6 +165,12 @@ pub fn draw(painter: &Painter, pictures: &Pictures, reels: &Reels) {
     let whole = Rect::from_min_size(Pos2::ZERO, SIZE);
     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
     painter.image(pictures.shell.id(), whole, uv, Color32::WHITE);
+
+    // Écrit ici et non sur la coque, pour suivre la version du programme.
+    let version = concat!("ConvertMP4 - v", env!("CARGO_PKG_VERSION"));
+    let gray = Color32::from_rgb(0xA3, 0xA5, 0xA8);
+    let galley = painter.layout_no_wrap(version.to_string(), plain(33.0), gray);
+    write(painter, x(855.0), y(87.0), galley, gray);
 }
 
 /// Efface du dessin la fente du lien et le logo MP4, inutiles pendant l'installation.
@@ -318,7 +326,12 @@ pub fn selector(ui: &mut egui::Ui, choices: [(&str, bool); 3]) -> Option<usize> 
 
 /// Case à cocher sur une ligne de l'étiquette ; `None` : rien à installer. Rend vrai si on clique.
 pub fn check_box(ui: &mut egui::Ui, line: usize, text: &str, checked: Option<bool>) -> bool {
-    let base = TEXT_LINES[line];
+    let base = BOX_LINES[line];
+    if line == TEXT_LINES.len() {
+        // Cette ligne n'est pas imprimée sur l'étiquette.
+        let rule = Stroke::new(length(2.5), Color32::from_rgb(0xB5, 0xB8, 0xBB));
+        ui.painter().hline(x(537.0)..=x(1070.0), y(627.0), rule);
+    }
     let side = length(32.0);
     let square = Rect::from_min_size(pos2(LABEL_LEFT, base - side + length(2.0)), Vec2::splat(side));
     let row = Rect::from_min_max(square.min, pos2(LABEL_LEFT + LABEL_WIDTH, square.bottom()));
@@ -468,6 +481,36 @@ pub fn window_buttons(ui: &mut egui::Ui) {
     if close.clicked() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
     }
+}
+
+/// La roue des réglages, à côté de « réduire ». `active` : ses écrans sont ouverts ; `news` : une
+/// mise à jour attend. Rend vrai si on clique.
+pub fn gear(ui: &mut egui::Ui, active: bool, news: bool) -> bool {
+    const TEETH: usize = 8;
+    let center = pos2(x(1386.0), y(68.0));
+    let name = if news { "Mises à jour disponibles" } else { "Mises à jour" };
+    let rect = Rect::from_center_size(center, vec2(27.0, 23.0));
+    let response = ui.interact(rect, egui::Id::unique("réglages"), Sense::click()).on_hover_text(name);
+    let painter = ui.painter();
+    if response.hovered() || response.has_focus() {
+        painter.rect_filled(rect, CornerRadius::same(5), Color32::from_gray(0x55));
+    }
+    let color = if active { PINK } else { Color32::from_rgb(0xDC, 0xDD, 0xDF) };
+    let stroke = Stroke::new(1.6, color);
+    let radius = length(17.0);
+    let mut points = Vec::new();
+    for tooth in 0..TEETH {
+        let middle = tooth as f32 * TAU / TEETH as f32;
+        for (angle, share) in [(-0.27, 0.72), (-0.17, 1.0), (0.17, 1.0), (0.27, 0.72)] {
+            points.push(center + Vec2::angled(middle + angle) * radius * share);
+        }
+    }
+    painter.add(Shape::closed_line(points, stroke));
+    painter.circle_stroke(center, radius * 0.28, stroke);
+    if news {
+        painter.circle_filled(center + vec2(length(19.0), -length(19.0)), length(8.0), PINK);
+    }
+    response.clicked()
 }
 
 /// Police du texte de l'étiquette et du champ.

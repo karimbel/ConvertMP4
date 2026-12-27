@@ -32,6 +32,10 @@ ConvertMP4 regarde ce qui est déjà sur le PC et coche les outils qui manquent,
 
 Pour la désinstaller : **Applications installées** dans les paramètres de Windows. ConvertMP4 demande alors quels outils enlever aussi.
 
+### Mettre à jour
+
+La roue dentée, en haut à droite, met à jour ConvertMP4 et ses outils. Un point rose signale une mise à jour. Si vous avez la version 0.1.4 ou plus ancienne, téléchargez celle-ci une dernière fois à la main.
+
 ### Ce qu'elle fait
 
 - Convertit en MP4, en 720p, en 1080p ou dans la qualité maximum.

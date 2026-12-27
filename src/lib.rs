@@ -8,6 +8,7 @@ mod relay;
 pub mod setup;
 pub mod tools;
 pub mod translate;
+pub mod update;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ pub enum Stage {
     Removing,
     /// Mise en place de l'application ou de ses outils.
     Installing(&'static str, u32),
+    Updating(&'static str, u32),
     Connecting,
     Downloading(u32),
     Converting(u32),
@@ -33,6 +35,7 @@ impl fmt::Display for Stage {
         match self {
             Stage::Removing => f.write_str("désinstallation"),
             Stage::Installing(what, percent) => write!(f, "installation de {what} {percent} %"),
+            Stage::Updating(what, percent) => write!(f, "mise à jour de {what} {percent} %"),
             Stage::Connecting => f.write_str("connexion"),
             Stage::Downloading(percent) => write!(f, "téléchargement {percent} %"),
             Stage::Converting(percent) => write!(f, "conversion {percent} %"),

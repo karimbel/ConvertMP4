@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use convertmp4::args::{Options, is_url};
 use convertmp4::tools::Tools;
 use convertmp4::translate::{Lang, subtitles_of, translate};
+use convertmp4::update::{Status, Updates};
 use convertmp4::{Failure, Stage, convert_link, default_output_dir, install, setup};
 use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -46,16 +47,28 @@ fn main() -> eframe::Result {
     let running: Arc<Mutex<Option<Arc<Tools>>>> = Arc::default();
     let argument = std::env::args().nth(1).unwrap_or_default();
     let uninstalling = argument == setup::UNINSTALL;
+    let updated = argument == setup::UPDATED;
     let first = if uninstalling {
         State::Uninstall([false; 3], install::installed_sizes())
+    } else if updated {
+        State::Updates(Screen::new(first_state()))
     } else {
         first_state()
     };
+    setup::erase_old();
+    // Rien à chercher tant que l'installation n'est pas faite.
+    let look_for_updates = matches!(first, State::Idle | State::Updates(_));
+    let updates: Arc<Mutex<Check>> = Arc::default();
     let state = Arc::new(Mutex::new(first));
     let stop = Arc::new(AtomicBool::new(false));
     let app = App {
         // Un lien passé en argument pré-remplit le champ.
-        url: if uninstalling { String::new() } else { argument },
+        url: match (uninstalling, updated) {
+            (true, _) => String::new(),
+            (_, true) => std::env::args().nth(2).unwrap_or_default(),
+            _ => argument,
+        },
+        updates: updates.clone(),
         state: state.clone(),
         stop: stop.clone(),
         running: running.clone(),
@@ -86,6 +99,9 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             style(&cc.egui_ctx);
             no_frame(cc);
+            if look_for_updates {
+                look_up(&updates, &cc.egui_ctx);
+            }
             Ok(Box::new(app))
         }),
     );
@@ -95,7 +111,7 @@ fn main() -> eframe::Result {
     }
     stop.store(true, Ordering::Relaxed);
     let limit = Instant::now() + Duration::from_secs(3);
-    while matches!(*state.lock().unwrap(), State::Busy(Stage::Installing(..)))
+    while matches!(*state.lock().unwrap(), State::Busy(Stage::Installing(..) | Stage::Updating(..)))
         && Instant::now() < limit
     {
         std::thread::sleep(Duration::from_millis(50));
@@ -116,6 +132,7 @@ enum State {
     /// Lignes cochées, et place à récupérer pour chacune (Mo).
     Uninstall([bool; 3], [u64; 3]),
     Removed,
+    Updates(Screen),
     /// L'échec, et la vidéo sur laquelle on travaillait s'il y en avait une.
     Failed(Failure, Option<Ready>),
 }
@@ -139,6 +156,52 @@ impl Setup {
         let choice = plan.sizes.map(|size| size > 0);
         Setup { plan, choice, error, with_app, before }
     }
+}
+
+/// L'écran des mises à jour.
+#[derive(Clone)]
+struct Screen {
+    /// Là où « Retour » ramène.
+    back: Box<State>,
+    /// Lignes décochées : ConvertMP4, puis celles de `install::PARTS`.
+    skipped: [bool; 4],
+    error: Option<String>,
+}
+
+impl Screen {
+    fn new(back: State) -> Self {
+        Screen { back: Box::new(back), skipped: [false; 4], error: None }
+    }
+}
+
+/// Recherche des mises à jour.
+#[derive(Default)]
+enum Check {
+    #[default]
+    Never,
+    Running,
+    Done(Result<Updates, String>),
+}
+
+impl Check {
+    fn found_some(&self) -> bool {
+        matches!(self, Check::Done(Ok(found)) if found.available() != [false; 4])
+    }
+}
+
+/// Cherche les mises à jour hors du fil d'affichage.
+fn look_up(updates: &Arc<Mutex<Check>>, ctx: &egui::Context) {
+    let mut check = updates.lock().unwrap();
+    if matches!(*check, Check::Running) {
+        return;
+    }
+    *check = Check::Running;
+    let (updates, ctx) = (updates.clone(), ctx.clone());
+    std::thread::spawn(move || {
+        let found = Updates::check();
+        *updates.lock().unwrap() = Check::Done(found);
+        ctx.request_repaint();
+    });
 }
 
 /// « 276 Mo » ou « 2,4 Go ».
@@ -206,6 +269,7 @@ struct App {
     running: Arc<Mutex<Option<Arc<Tools>>>>,
     /// Interrompt l'installation.
     stop: Arc<AtomicBool>,
+    updates: Arc<Mutex<Check>>,
     quality: Quality,
     focused: bool,
     was_busy: bool,
@@ -243,7 +307,9 @@ impl eframe::App for App {
             if ui.interact(shell, egui::Id::unique("coque"), Sense::drag()).drag_started() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
-            self.reels.advance(ui.ctx(), tape_moved(&state), busy);
+            let searching =
+                matches!(state, State::Updates(_)) && matches!(*self.updates.lock().unwrap(), Check::Running);
+            self.reels.advance(ui.ctx(), tape_moved(&state), busy || searching);
             self.resizer.handle(ui);
             let pictures = self.pictures.get_or_insert_with(|| Pictures::load(ui.ctx()));
             pictures.sharpen(ui.ctx());
@@ -257,6 +323,7 @@ impl eframe::App for App {
                     self.show_quality(ui);
                 });
             }
+            self.show_gear(ui, &state);
             self.show_state(ui, &state);
         });
     }
@@ -269,7 +336,8 @@ fn setting_up(state: &State) -> bool {
         State::Install(_)
             | State::Uninstall(..)
             | State::Removed
-            | State::Busy(Stage::Installing(..) | Stage::Removing)
+            | State::Updates(_)
+            | State::Busy(Stage::Installing(..) | Stage::Updating(..) | Stage::Removing)
     )
 }
 
@@ -278,12 +346,13 @@ fn tape_moved(state: &State) -> f32 {
     let step = |done: f32, p: u32| (done + p as f32 / 100.0) / 3.0;
     match state {
         State::Idle | State::Install(_) | State::Failed(..) => 0.0,
-        State::Uninstall(..) | State::Removed => 0.0,
+        State::Uninstall(..) | State::Removed | State::Updates(_) => 0.0,
         State::Done(ready) if ready.local => 0.0,
         State::Done(_) => 1.0,
         State::Busy(stage) => match *stage {
             Stage::Removing | Stage::Connecting => 0.0,
-            Stage::Installing(_, p) | Stage::Downloading(p) | Stage::Converting(p) => p as f32 / 100.0,
+            Stage::Installing(_, p) | Stage::Updating(_, p) => p as f32 / 100.0,
+            Stage::Downloading(p) | Stage::Converting(p) => p as f32 / 100.0,
             Stage::Transcribing(p) => step(0.0, p),
             Stage::Translating(p) => step(1.0, p),
             Stage::Burning(p) => step(2.0, p),
@@ -402,6 +471,7 @@ impl App {
                 self.show_actions(ui, ready);
             }
             State::Install(setup) => self.show_install(ui, setup),
+            State::Updates(screen) => self.show_updates(ui, screen),
             State::Uninstall(choice, sizes) => self.show_uninstall(ui, *choice, *sizes),
             State::Removed => {
                 let note = Note::new("C'est désinstallé", INK)
@@ -508,6 +578,140 @@ impl App {
                     State::Install(Setup::new(before, error))
                 }
             });
+        });
+    }
+
+    /// La roue : ouvre les mises à jour, ou les referme. Rien pendant un travail ou l'installation.
+    fn show_gear(&self, ui: &mut egui::Ui, state: &State) {
+        let active = matches!(state, State::Updates(_) | State::Busy(Stage::Updating(..)));
+        if !active && (matches!(state, State::Busy(_)) || setting_up(state)) {
+            return;
+        }
+        let news = !active && self.updates.lock().unwrap().found_some();
+        if !cassette::gear(ui, active, news) {
+            return;
+        }
+        match state {
+            State::Updates(screen) => *self.state.lock().unwrap() = (*screen.back).clone(),
+            State::Busy(_) => {}
+            _ => {
+                *self.state.lock().unwrap() = State::Updates(Screen::new(state.clone()));
+                // Ce qui a été trouvé à l'ouverture suffit ; sinon, regarde de nouveau.
+                if !news {
+                    look_up(&self.updates, ui.ctx());
+                }
+            }
+        }
+    }
+
+    /// Les mêmes cases qu'à l'installation, avec l'application en plus.
+    fn show_updates(&mut self, ui: &mut egui::Ui, screen: &Screen) {
+        let set = |new: State| *self.state.lock().unwrap() = new;
+        let found = match &*self.updates.lock().unwrap() {
+            Check::Done(found) => Some(found.clone()),
+            _ => None,
+        };
+        let error = screen.error.clone().or(found.as_ref().and_then(|found| found.as_ref().err().cloned()));
+        if let Some(error) = error {
+            write_note(ui, Note::new("Ça n'a pas marché", RED).line(&capitalized(&error), 3));
+            if cassette::key(ui, two_keys(0), "Réessayer", Kind::Lit, 34.0) {
+                set(State::Updates(Screen { error: None, ..screen.clone() }));
+                look_up(&self.updates, ui.ctx());
+            }
+            if cassette::key(ui, two_keys(1), "Retour", Kind::Plain, 34.0) {
+                set((*screen.back).clone());
+            }
+            return;
+        }
+        let Some(Ok(found)) = found else {
+            write_note(ui, Note::new("Un instant...", INK).line("Recherche des mises à jour", 1));
+            if cassette::key(ui, cassette::SINGLE_KEY, "Retour", Kind::Plain, 34.0) {
+                set((*screen.back).clone());
+            }
+            return;
+        };
+
+        let available = found.available();
+        let choice: [bool; 4] = std::array::from_fn(|i| available[i] && !screen.skipped[i]);
+        let total = found.total(choice);
+        let lacking = found.plan.lacking([choice[1], choice[2], choice[3]]);
+        write_note(ui, if lacking > 0 {
+            Note::new(&format!("Disque : il manque {}", size_text(lacking)), RED)
+        } else if available == [false; 4] {
+            Note::new("Tout est à jour", INK)
+        } else if total == 0 {
+            Note::new("Rien de coché", INK)
+        } else {
+            Note::new(&format!("Mises à jour : {}", size_text(total)), INK)
+        });
+        for i in 0..4 {
+            let name = if i == 0 { "ConvertMP4" } else { install::PARTS[i - 1] };
+            let news = match (i, &found.app) {
+                (0, Some(version)) => format!("version {version}"),
+                (0, None) => "à jour".into(),
+                _ if available[i] => size_text(found.plan.sizes[i - 1]),
+                _ => match found.status[i - 1] {
+                    Status::Current => "à jour",
+                    Status::Absent => "non installé",
+                    Status::Apart => "géré à part",
+                }
+                .into(),
+            };
+            let checked = available[i].then_some(choice[i]);
+            if cassette::check_box(ui, i, &format!("{name} : {news}"), checked) {
+                let mut screen = screen.clone();
+                screen.skipped[i] = !screen.skipped[i];
+                set(State::Updates(screen));
+            }
+        }
+
+        if available == [false; 4] {
+            if cassette::key(ui, cassette::SINGLE_KEY, "Retour", Kind::Lit, 34.0) {
+                set((*screen.back).clone());
+            }
+            return;
+        }
+        let go = ui.add_enabled_ui(total > 0 && lacking == 0, |ui| {
+            cassette::key(ui, two_keys(0), "Mettre à jour", Kind::Lit, 34.0)
+        });
+        if cassette::key(ui, two_keys(1), "Retour", Kind::Plain, 34.0) {
+            set((*screen.back).clone());
+        }
+        if go.inner {
+            self.update(ui.ctx(), found, choice, screen);
+        }
+    }
+
+    /// Met à jour ce qui est coché, puis montre où on en est ; relance l'application si elle a changé.
+    fn update(&self, ctx: &egui::Context, found: Updates, choice: [bool; 4], screen: &Screen) {
+        *self.state.lock().unwrap() = State::Busy(Stage::Updating("", 0));
+        self.stop.store(false, Ordering::Relaxed);
+        let (state, stop, ctx) = (self.state.clone(), self.stop.clone(), ctx.clone());
+        let (updates, screen) = (self.updates.clone(), screen.clone());
+        let waiting = match &*screen.back {
+            State::Done(ready) => ready.files.first().map(|file| file.display().to_string()),
+            _ => None,
+        };
+        let waiting = waiting.unwrap_or_else(|| self.url.trim().to_string());
+        std::thread::spawn(move || {
+            let set = |new: State| {
+                *state.lock().unwrap() = new;
+                ctx.request_repaint();
+            };
+            let result = found.apply(choice, &stop, &|what, percent| {
+                set(State::Busy(Stage::Updating(what, percent)));
+            });
+            if let Ok(Some(exe)) = &result {
+                // La nouvelle version prend le relais, sur ce même écran.
+                setup::open(exe, &[setup::UPDATED, &waiting]);
+                set(*screen.back);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            // Même interrompu, un outil a pu être remplacé.
+            look_up(&updates, &ctx);
+            let error = result.err().filter(|error| error != install::CANCELLED);
+            set(State::Updates(Screen { error, ..screen }));
         });
     }
 
@@ -637,6 +841,10 @@ impl App {
                 installing = format!("Installation : {what}\nLaissez la fenêtre ouverte.");
                 (Some(p), installing.as_str())
             }
+            Stage::Updating(what, p) => {
+                installing = format!("Mise à jour : {what}\nLaissez la fenêtre ouverte.");
+                (Some(p), installing.as_str())
+            }
             Stage::Removing => (None, "Désinstallation"),
             Stage::Connecting => (None, "Recherche de la vidéo"),
             Stage::Downloading(p) => (Some(p), "Téléchargement"),
@@ -698,6 +906,11 @@ impl App {
             self.translate(ui.ctx(), source, lang, ready.clone());
         }
     }
+}
+
+/// Deux touches au milieu, comme à la désinstallation.
+fn two_keys(place: usize) -> Rect {
+    cassette::bottom_key(place + 1)
 }
 
 fn field_id() -> egui::Id {

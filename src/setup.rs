@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use crate::install;
 
 pub const UNINSTALL: &str = "--uninstall";
+/// Lancé juste après une mise à jour de l'application.
+pub const UPDATED: &str = "--updated";
 
 /// L'exécutable une fois installé.
 pub fn installed_exe() -> Option<PathBuf> {
@@ -40,6 +42,59 @@ pub fn install_app() -> Result<(), String> {
     register(&exe)
 }
 
+/// Met le nouvel exécutable à la place de celui qui tourne, et rend son chemin. Windows interdit
+/// d'effacer un programme ouvert, mais pas de le renommer : voir `erase_old`.
+pub(crate) fn replace(new: &Path, version: &str) -> Result<PathBuf, String> {
+    let installed = running_installed();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    swap(new, &exe)?;
+    if installed {
+        set_version(version);
+    }
+    Ok(exe)
+}
+
+fn swap(new: &Path, exe: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("écriture de {} : {e}", exe.display());
+    let bytes = std::fs::read(new).map_err(failed)?;
+    let mark: &[u8] = if cfg!(windows) { b"MZ" } else { b"\x7fELF" };
+    if !bytes.starts_with(mark) || bytes.len() < 1_000_000 {
+        return Err("le fichier reçu n'est pas ConvertMP4 : réessayez plus tard".into());
+    }
+    let (ready, old) = (exe.with_extension("partiel"), exe.with_extension(OLD));
+    std::fs::write(&ready, bytes).map_err(failed)?;
+    install::make_executable(&ready)?;
+    let _ = std::fs::remove_file(&old);
+    let done = std::fs::rename(exe, &old).and_then(|()| {
+        std::fs::rename(&ready, exe).inspect_err(|_| {
+            let _ = std::fs::rename(&old, exe);
+        })
+    });
+    done.map_err(|e| {
+        let _ = std::fs::remove_file(&ready);
+        failed(e)
+    })
+}
+
+const OLD: &str = "ancien";
+
+/// Au démarrage : efface la version remplacée, qui met un instant à se fermer.
+pub fn erase_old() {
+    let Ok(old) = std::env::current_exe().map(|exe| exe.with_extension(OLD)) else {
+        return;
+    };
+    if old.exists() {
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                if std::fs::remove_file(&old).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        });
+    }
+}
+
 /// Retire l'application et les outils cochés. Les vidéos ne sont jamais touchées.
 pub fn uninstall(parts: [bool; 3]) -> Result<(), String> {
     install::remove(parts)?;
@@ -59,13 +114,14 @@ pub fn uninstall(parts: [bool; 3]) -> Result<(), String> {
 
 /// Ouvre la version installée ; `video` : le lien ou le fichier en attente.
 pub fn open_installed(video: &str) {
-    let Some(exe) = installed_exe() else {
-        return;
-    };
-    let mut cmd = std::process::Command::new(&exe);
-    if !video.is_empty() {
-        cmd.arg(video);
+    if let Some(exe) = installed_exe() {
+        open(&exe, &[video]);
     }
+}
+
+pub fn open(exe: &Path, args: &[&str]) {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args.iter().filter(|arg| !arg.is_empty()));
     if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);
     }
@@ -75,7 +131,7 @@ pub fn open_installed(video: &str) {
 #[cfg(windows)]
 pub use windows::erase_later;
 #[cfg(windows)]
-use windows::{home, register, unregister};
+use windows::{home, register, set_version, unregister};
 
 #[cfg(windows)]
 mod windows {
@@ -126,6 +182,10 @@ mod windows {
         add("NoRepair", "REG_DWORD", "1")
     }
 
+    pub(super) fn set_version(version: &str) {
+        let _ = add("DisplayVersion", "REG_SZ", version);
+    }
+
     fn add(name: &str, kind: &str, value: &str) -> Result<(), String> {
         let status = install::quiet(install::system("reg"))
             .args(["add", KEY, "/f", "/v", name, "/t", kind, "/d", value])
@@ -163,7 +223,7 @@ mod windows {
 #[cfg(not(windows))]
 pub use linux::erase_later;
 #[cfg(not(windows))]
-use linux::{home, register, unregister};
+use linux::{home, register, set_version, unregister};
 
 #[cfg(not(windows))]
 mod linux {
@@ -197,6 +257,9 @@ mod linux {
         std::fs::write(&entry, text).map_err(|e| format!("{} : {e}", entry.display()))
     }
 
+    /// Le menu des applications n'affiche pas de version.
+    pub(super) fn set_version(_: &str) {}
+
     pub(super) fn unregister() {
         if let Some(entry) = entry() {
             let _ = std::fs::remove_file(entry);
@@ -208,4 +271,30 @@ mod linux {
 
     /// Un programme peut s'effacer pendant qu'il tourne : `uninstall` l'a déjà fait.
     pub fn erase_later() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_new_version_takes_the_place_of_the_old_one() {
+        let dir = std::env::temp_dir().join(format!("convertmp4-maj-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (exe, new) = (dir.join("ConvertMP4.exe"), dir.join("nouveau"));
+        std::fs::write(&exe, "ancienne").unwrap();
+        // Une page d'erreur ne remplace jamais l'application.
+        std::fs::write(&new, "<html>").unwrap();
+        assert!(swap(&new, &exe).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"ancienne");
+
+        let mut bytes = if cfg!(windows) { b"MZ".to_vec() } else { b"\x7fELF".to_vec() };
+        bytes.resize(1_500_000, 7);
+        std::fs::write(&new, &bytes).unwrap();
+        swap(&new, &exe).unwrap();
+        assert!(std::fs::read(&exe).unwrap() == bytes);
+        assert_eq!(std::fs::read(exe.with_extension(OLD)).unwrap(), b"ancienne");
+        assert!(!exe.with_extension("partiel").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -43,10 +43,15 @@ Tout est gratuit et vient des pages officielles de ces projets. Si la place manq
 
 **Sans installer** ouvre l'application telle quelle, pour l'utiliser depuis une clé USB par exemple.
 
-Un site cesse de fonctionner ? Mettre yt-dlp à jour suffit souvent :
+### Mettre à jour
 
-- Windows : `& "$env:LOCALAPPDATA\ConvertMP4\outils\yt-dlp.exe" -U` dans PowerShell
-- Linux : `~/.local/share/ConvertMP4/outils/yt-dlp -U`
+La roue dentée, en haut à droite, montre les mises à jour de ConvertMP4 et de ses outils. Un point rose signale qu'il y en a. Gardez cochées celles que vous voulez, puis cliquez sur **Mettre à jour** : si ConvertMP4 lui-même a changé, il redémarre tout seul.
+
+Un site cesse de fonctionner ? Mettre yt-dlp à jour suffit souvent.
+
+- ffmpeg change tous les jours : il n'est proposé que s'il a plus de trois mois.
+- Un Ollama installé sans ConvertMP4 est « géré à part » : il se met à jour de son côté.
+- À chaque ouverture, l'application lit les numéros des dernières versions sur GitHub. Elle n'envoie rien sur vous ni sur vos vidéos.
 
 ### Désinstaller
 
@@ -76,6 +81,8 @@ Ouvrez ConvertMP4, copiez le lien de la vidéo, cliquez sur **Convertir** : le l
 | ![La bande passe d'une bobine à l'autre pendant la conversion](docs/conversion.png) | ![Vidéo prête, avec les boutons pour la lire ou la traduire](docs/prete.png) |
 
 Qualité au choix : 720p, 1080p (par défaut) ou maximum (4K). Les deux premières privilégient le H.264 du site, donc sans réencodage ; le maximum est plus lent. Une vidéo n'est jamais agrandie.
+
+Quand une vidéo doit être réencodée, pour les sous-titres par exemple, elle pèse au plus deux à trois fois l'original, et reste sous 512 Mo, la limite de X, tant que l'image reste belle : environ 50 minutes en 720p, 25 minutes en 1080p.
 
 La cassette se déplace en la prenant n'importe où. Pour l'agrandir, tirez son bord droit, son bord bas ou le coin entre les deux : les proportions sont gardées, et la taille est retenue pour la fois suivante. Au clavier : `Ctrl` `+` et `Ctrl` `-`.
 

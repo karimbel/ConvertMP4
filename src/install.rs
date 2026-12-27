@@ -2,6 +2,7 @@
 //! personnel, depuis leurs pages officielles. Ni compte administrateur, ni autre programme :
 //! curl et tar sont fournis avec Windows.
 
+use std::borrow::Cow;
 use std::env;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -19,19 +20,41 @@ pub const PARTS: [&str; 3] = ["yt-dlp, ffmpeg, deno", "Whisper (écoute)", "Olla
 const UNPACKED: [u64; 3] = [500, 1_000, 4_000];
 
 /// Fichier à télécharger, et sa taille en Mo pour l'annonce et l'avancement.
-struct Download {
+pub(crate) struct Download {
     name: &'static str,
-    url: &'static str,
-    size: u64,
+    pub(crate) url: Cow<'static, str>,
+    pub(crate) size: u64,
+}
+
+impl Download {
+    /// Le même fichier, dans une autre version.
+    pub(crate) fn at(&self, tag: &str) -> Self {
+        let url = match self.url.split_once("/download/").and_then(|(start, end)| Some((start, end.split_once('/')?.1))) {
+            Some((start, file)) => format!("{start}/download/{tag}/{file}").into(),
+            None => self.url.clone(),
+        };
+        Download { url, ..*self }
+    }
+
+    /// Le même fichier, dans la dernière version.
+    pub(crate) fn latest(&self) -> Self {
+        let url = self.at("latest").url.replace("/download/latest/", "/latest/download/").into();
+        Download { url, ..*self }
+    }
 }
 
 const fn download(name: &'static str, size: u64, url: &'static str) -> Download {
-    Download { name, url, size }
+    Download { name, url: Cow::Borrowed(url), size }
 }
 
 #[cfg(windows)]
-mod source {
+pub(crate) mod source {
     use super::{Download, download};
+    pub const APP: Download = download(
+        "ConvertMP4",
+        9,
+        "https://github.com/karimbel/ConvertMP4/releases/latest/download/ConvertMP4.exe",
+    );
     pub const YTDLP: Download =
         download("yt-dlp", 24, "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe");
     pub const FFMPEG: Download = download(
@@ -62,8 +85,13 @@ mod source {
 }
 
 #[cfg(not(windows))]
-mod source {
+pub(crate) mod source {
     use super::{Download, download};
+    pub const APP: Download = download(
+        "ConvertMP4",
+        12,
+        "https://github.com/karimbel/ConvertMP4/releases/latest/download/ConvertMP4-linux",
+    );
     pub const YTDLP: Download = download(
         "yt-dlp",
         41,
@@ -142,6 +170,10 @@ impl Plan {
         if !translate::model_installed() {
             sizes[2] += MODEL_SIZES[if big_model() { 0 } else { 1 }];
         }
+        Plan::with(sizes)
+    }
+
+    pub(crate) fn with(sizes: [u64; 3]) -> Self {
         let free = if sizes == [0; 3] { None } else { base().and_then(|dir| free_space(&dir)) };
         Plan { sizes, free }
     }
@@ -158,7 +190,7 @@ impl Plan {
     }
 }
 
-fn base_tools() -> [(&'static [&'static str], Download); 3] {
+pub(crate) fn base_tools() -> [(&'static [&'static str], Download); 3] {
     [
         (&["yt-dlp"], source::YTDLP),
         (&["ffmpeg", "ffprobe"], source::FFMPEG),
@@ -166,7 +198,7 @@ fn base_tools() -> [(&'static [&'static str], Download); 3] {
     ]
 }
 
-fn whisper_program() -> Download {
+pub(crate) fn whisper_program() -> Download {
     if graphics_memory() >= 4_000 { source::WHISPER_NVIDIA } else { source::WHISPER }
 }
 
@@ -226,16 +258,10 @@ pub fn install(
     crate::create_dir(&temp)?;
     let own_ytdlp = locate("yt-dlp", std::slice::from_ref(&dir)).is_some();
     let extra = if update && own_ytdlp { source::YTDLP.size } else { 0 };
-    let mut job = Job {
-        total: (Plan::check().total(parts) + extra).max(1),
-        before: 0,
-        dir: &dir,
-        temp: &temp,
-        cancel,
-        on_progress,
-    };
+    let total = Plan::check().total(parts) + extra;
+    let mut job = Job::new(total, &dir, &temp, cancel, on_progress);
     if parts[0] {
-        job.base(update && own_ytdlp)?;
+        job.base([update && own_ytdlp, false, false])?;
     }
     if parts[1] && find_whisper(true).is_none() {
         job.whisper()?;
@@ -247,7 +273,7 @@ pub fn install(
     Ok(())
 }
 
-struct Job<'a> {
+pub(crate) struct Job<'a> {
     total: u64,
     /// Mo déjà passés.
     before: u64,
@@ -258,12 +284,23 @@ struct Job<'a> {
     on_progress: OnProgress<'a>,
 }
 
-impl Job<'_> {
-    fn base(&mut self, refresh_ytdlp: bool) -> Result<(), String> {
-        for (programs, download) in base_tools() {
+impl<'a> Job<'a> {
+    pub(crate) fn new(
+        total: u64,
+        dir: &'a Path,
+        temp: &'a Path,
+        cancel: &'a AtomicBool,
+        on_progress: OnProgress<'a>,
+    ) -> Self {
+        Job { total: total.max(1), before: 0, dir, temp, cancel, on_progress }
+    }
+
+    /// Installe ce qui manque ; `renew` : ceux à remplacer même s'ils sont là.
+    pub(crate) fn base(&mut self, renew: [bool; 3]) -> Result<(), String> {
+        for ((programs, download), renew) in base_tools().into_iter().zip(renew) {
             let dirs = search_dirs(true);
             let missing = programs.iter().any(|p| locate(p, &dirs).is_none());
-            if !missing && !(refresh_ytdlp && programs[0] == "yt-dlp") {
+            if !missing && !renew {
                 continue;
             }
             let file = self.fetch(&download, false)?;
@@ -285,27 +322,38 @@ impl Job<'_> {
 
     fn whisper(&mut self) -> Result<(), String> {
         let home = self.dir.join("whisper");
-        let program = home.join("programme").join("Release");
-        crate::create_dir(&home.join("programme"))?;
         let download = whisper_program();
-        if program.join(exe("whisper-cli")).is_file() {
+        if home.join("programme").join("Release").join(exe("whisper-cli")).is_file() {
             self.before += download.size;
         } else {
-            let file = self.fetch(&download, true)?;
-            let folder = self.open(&file, download.name)?;
-            let found = find(&folder, &exe("whisper-cli"))
-                .ok_or("whisper-cli est introuvable dans l'archive")?;
-            put(found.parent().unwrap_or(&folder), &program)?;
+            self.whisper_program(&download)?;
         }
         let model = self.fetch(&WHISPER_DATA, true)?;
         put(&model, &home.join(WHISPER_MODEL))
     }
 
+    /// Le programme sans son modèle, qui ne change pas.
+    pub(crate) fn whisper_program(&mut self, download: &Download) -> Result<(), String> {
+        let home = self.dir.join("whisper").join("programme");
+        crate::create_dir(&home)?;
+        let file = self.fetch(download, true)?;
+        let folder = self.open(&file, download.name)?;
+        let found = find(&folder, &exe("whisper-cli"))
+            .ok_or("whisper-cli est introuvable dans l'archive")?;
+        make_executable(&found)?;
+        put(found.parent().unwrap_or(&folder), &home.join("Release"))
+    }
+
+    pub(crate) fn ollama_program(&mut self, download: &Download) -> Result<(), String> {
+        // « latest » change de contenu : un début de téléchargement ne serait plus le bon.
+        let file = self.fetch(download, !download.url.contains("/latest/"))?;
+        let folder = self.open(&file, download.name)?;
+        put(&folder, &self.dir.join("ollama"))
+    }
+
     fn ollama(&mut self) -> Result<(), String> {
         if find_ollama().is_none() {
-            let file = self.fetch(&source::OLLAMA, true)?;
-            let folder = self.open(&file, source::OLLAMA.name)?;
-            put(&folder, &self.dir.join("ollama"))?;
+            self.ollama_program(&source::OLLAMA)?;
         }
         if translate::model_installed() {
             return Ok(());
@@ -334,7 +382,7 @@ impl Job<'_> {
     }
 
     /// `resume` : reprend un téléchargement interrompu (adresses dont le contenu ne change pas).
-    fn fetch(&mut self, download: &Download, resume: bool) -> Result<PathBuf, String> {
+    pub(crate) fn fetch(&mut self, download: &Download, resume: bool) -> Result<PathBuf, String> {
         let name = download.url.rsplit('/').next().unwrap_or_default();
         let file = self.temp.join(name);
         if !resume {
@@ -363,9 +411,9 @@ impl Job<'_> {
         curl.args(["--silent", "--fail", "--location", "--proto", "=https", "--retry", "3"])
             .args(["--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "60"])
             .args(["--continue-at", "-", "--output"])
-            .args([file.as_os_str(), OsStr::new(download.url)]);
+            .args([file.as_os_str(), OsStr::new(&*download.url)]);
         let mut wget = quiet("wget".into());
-        wget.args([OsStr::new("-qcO"), file.as_os_str(), OsStr::new(download.url)]);
+        wget.args([OsStr::new("-qcO"), file.as_os_str(), OsStr::new(&*download.url)]);
         // Certains Linux n'ont que wget.
         let mut child = curl
             .spawn()
@@ -604,7 +652,15 @@ fn memo() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::Plan;
+    use super::{Plan, source};
+
+    #[test]
+    fn other_versions_keep_the_file_name() {
+        let ollama = source::OLLAMA.latest().url;
+        assert!(ollama.starts_with("https://github.com/ollama/ollama/releases/latest/download/ollama-"));
+        let whisper = source::WHISPER.at("b6001").url;
+        assert!(whisper.contains("/releases/download/b6001/whisper-bin-"));
+    }
 
     #[test]
     fn disk_space_counts_only_checked_parts() {

@@ -14,7 +14,12 @@ pub(crate) struct Media {
     pub(crate) seconds: f64,
     width: u32,
     height: u32,
+    /// Débit du fichier entier, en bits par seconde (0 : inconnu).
+    rate: f64,
 }
+
+/// X refuse les fichiers de plus de 512 Mo ; on garde une marge.
+const MAX_BITS: f64 = 495e6 * 8.0;
 
 impl Media {
     pub(crate) fn has_audio(&self) -> bool {
@@ -32,6 +37,20 @@ impl Media {
 
     fn audio_ok(&self) -> bool {
         matches!(self.audio.as_deref(), None | Some("aac" | "mp3"))
+    }
+
+    /// Débit à ne pas dépasser en réencodant l'image, en bits par seconde.
+    fn max_rate(&self) -> Option<u64> {
+        // Au-delà du double de l'original, le fichier grossit sans gain visible.
+        // Les formats plus récents que H.264 en disent plus avec moins.
+        let times = if self.video.as_deref() == Some("h264") { 2.0 } else { 3.0 };
+        let useful = (self.rate > 0.0).then(|| (self.rate * times).max(1e6));
+        // Une vidéo trop longue pour tenir dans la limite de X garde plutôt une belle image.
+        let decent = self.width as f64 * self.height as f64 * 1.2;
+        let for_x = (self.seconds > 0.0)
+            .then(|| MAX_BITS / self.seconds - 256e3)
+            .filter(|rate| *rate >= decent);
+        useful.into_iter().chain(for_x).reduce(f64::min).map(|rate| rate as u64)
     }
 }
 
@@ -180,13 +199,26 @@ fn mp4_command(
     if let Some(filter) = filter {
         cmd.args(["-vf", filter]);
     }
+    let max_rate = media.max_rate();
     match encoder {
         "libx264" => cmd.args(["-preset", "veryfast", "-crf", "20"]),
         "h264_nvenc" => cmd.args(["-preset", "p4", "-rc", "vbr", "-cq", "21", "-b:v", "0"]),
+        // Intel et AMD ne plafonnent pas une qualité constante : on vise un débit moyen.
+        "h264_qsv" | "h264_amf" if let Some(rate) = max_rate => {
+            if encoder == "h264_amf" {
+                cmd.args(["-rc", "vbr_peak"]);
+            }
+            cmd.args(["-b:v", &(rate * 3 / 4).to_string()])
+        }
         "h264_qsv" => cmd.args(["-global_quality", "21"]),
         "h264_amf" => cmd.args(["-rc", "cqp", "-qp_i", "20", "-qp_p", "22"]),
         _ => &mut cmd,
     };
+    if encoder != "copy"
+        && let Some(rate) = max_rate
+    {
+        cmd.args(["-maxrate", &rate.to_string(), "-bufsize", &(rate * 2).to_string()]);
+    }
     if media.audio_ok() {
         cmd.args(["-c:a", "copy"]);
     } else {
@@ -241,7 +273,7 @@ pub(crate) fn probe(file: &Path, tools: &Tools) -> Result<Media, String> {
     let out = tools
         .ffprobe()
         .args(["-v", "error", "-of", "compact", "-show_entries"])
-        .arg("stream=codec_type,codec_name,pix_fmt,width,height:stream_disposition=attached_pic:format=duration")
+        .arg("stream=codec_type,codec_name,pix_fmt,width,height:stream_disposition=attached_pic:format=duration,bit_rate")
         .arg(file)
         .output()
         .map_err(|e| format!("impossible de lancer ffprobe : {e}"))?;
@@ -261,6 +293,7 @@ fn parse_probe(text: &str) -> Media {
         };
         if line.starts_with("format|") {
             media.seconds = field("duration").and_then(|d| d.parse().ok()).unwrap_or(0.0);
+            media.rate = field("bit_rate").and_then(|r| r.parse().ok()).unwrap_or(0.0);
         } else if line.starts_with("stream|") {
             let codec = field("codec_name").unwrap_or("inconnu").to_string();
             match field("codec_type") {
@@ -290,11 +323,12 @@ mod tests {
             "stream|codec_name=mjpeg|codec_type=video|pix_fmt=yuvj420p|disposition:attached_pic=1\r\n\
              stream|codec_name=vp9|codec_type=video|pix_fmt=yuv420p|disposition:attached_pic=0\r\n\
              stream|codec_name=opus|codec_type=audio|disposition:attached_pic=0\r\n\
-             format|duration=12.500000\r\n",
+             format|duration=12.500000|bit_rate=900000\r\n",
         );
         assert_eq!(media.video.as_deref(), Some("vp9"));
         assert_eq!(media.audio.as_deref(), Some("opus"));
         assert_eq!(media.seconds, 12.5);
+        assert_eq!(media.rate, 900_000.0);
         assert!(!media.video_ok() && !media.audio_ok());
     }
 
@@ -303,6 +337,27 @@ mod tests {
         let media = |width, height| Media { width, height, ..Media::default() };
         assert!(subtitle_style(&media(1920, 1080)).contains("FontSize=15,"));
         assert!(subtitle_style(&media(576, 1024)).contains("FontSize=10,"));
+    }
+
+    #[test]
+    fn size_stays_reasonable() {
+        let media = |seconds, rate, height| Media {
+            video: Some("h264".into()),
+            seconds,
+            rate,
+            width: height * 16 / 9,
+            height,
+            ..Media::default()
+        };
+        // Pas plus du double de l'original.
+        assert_eq!(media(714.0, 1.4e6, 720).max_rate(), Some(2_800_000));
+        // 11 minutes très détaillées : le fichier tient quand même sous 512 Mo.
+        let rate = media(714.0, 20e6, 1080).max_rate().unwrap() as f64;
+        assert!((rate + 256e3) * 714.0 / 8.0 < 500e6 && rate > 5e6);
+        // Deux heures : l'image passe avant la limite.
+        assert_eq!(media(7200.0, 2e6, 1080).max_rate(), Some(4_000_000));
+        // Rien de connu : pas de plafond.
+        assert_eq!(media(0.0, 0.0, 1080).max_rate(), None);
     }
 
     #[test]

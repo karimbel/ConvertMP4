@@ -102,6 +102,18 @@ impl Tools {
         (!target.is_empty()).then_some(target)
     }
 
+    /// Le fichier en ligne est-il plus récent que celui du PC ?
+    pub(crate) fn changed_since(&self, url: &str, file: &Path) -> bool {
+        let out = self
+            .curl(url)
+            .args(["--head", "--location", "--output"])
+            .arg(if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .args(["--write-out", "%{http_code}", "--time-cond"])
+            .arg(file)
+            .output();
+        out.is_ok_and(|out| out.stdout == b"200")
+    }
+
     pub fn ffmpeg(&self) -> Command {
         let mut cmd = self.command(&self.ffmpeg);
         cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
@@ -216,14 +228,15 @@ pub(crate) fn hide_window(cmd: &mut Command) {
 #[cfg(not(windows))]
 pub(crate) fn hide_window(_: &mut Command) {}
 
-/// Whisper et son modèle : dossier « outils » à côté de l'application (ou plus haut, quand elle
-/// est lancée depuis target/release), puis celui où elle installe ses outils.
+/// Whisper et son modèle : dossier où l'application installe ses outils, puis « outils » à côté
+/// d'elle (ou plus haut, quand elle est lancée depuis target/release).
 /// `beside` à faux ignore ceux posés à côté de l'exécutable : ils ne le suivent pas quand on l'installe.
 pub(crate) fn find_whisper(beside: bool) -> Option<(PathBuf, PathBuf)> {
     let exe = env::current_exe().unwrap_or_default();
     let beside = exe.ancestors().skip(1).take(if beside { 5 } else { 0 }).map(|dir| dir.join("outils"));
-    beside
-        .chain(crate::install::folder())
+    crate::install::folder()
+        .into_iter()
+        .chain(beside)
         .map(|dir| dir.join("whisper"))
         .map(|dir| {
             let program = dir.join("programme").join("Release");
@@ -244,14 +257,14 @@ pub(crate) fn find_ollama() -> Option<PathBuf> {
     locate("ollama", &dirs)
 }
 
-/// `beside` : dossier de l'exécutable, puis les outils installés par l'application, puis PATH, puis dossiers winget
+/// Les outils installés par l'application, tenus à jour, puis (`beside`) le dossier de
+/// l'exécutable, puis PATH, puis dossiers winget
 /// (absents du PATH tant que le terminal n'a pas été rouvert).
 pub(crate) fn search_dirs(beside: bool) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
+    let mut dirs: Vec<PathBuf> = crate::install::folder().into_iter().collect();
     if beside && let Some(dir) = env::current_exe().ok().as_deref().and_then(Path::parent) {
         dirs.push(dir.to_path_buf());
     }
-    dirs.extend(crate::install::folder());
     if let Some(path) = env::var_os("PATH") {
         dirs.extend(env::split_paths(&path).filter(|p| p.is_absolute()));
     }
