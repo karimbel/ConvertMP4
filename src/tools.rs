@@ -38,7 +38,7 @@ impl Tools {
         let ffprobe = get("ffprobe", true);
         if !missing.is_empty() {
             return Err(format!(
-                "outil(s) introuvable(s) : {}. Lancez « convertmp4 --install ».",
+                "Il manque {}. Lancez « Installer.cmd », fourni avec l'application.",
                 missing.join(", ")
             ));
         }

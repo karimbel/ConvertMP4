@@ -8,7 +8,19 @@ Transforme un lien de réseau social (YouTube, TikTok, Instagram, Facebook, X, R
 
 ## Installation
 
-Il faut Windows 10 ou 11 et [Rust](https://rustup.rs). Dans PowerShell :
+Il faut Windows 10 ou 11.
+
+1. Téléchargez le `.zip` de la [dernière version](https://github.com/karimbel/ConvertMP4/releases/latest) et décompressez-le où vous voulez.
+2. Double-cliquez sur `Installer.cmd`, une seule fois. Il passe par winget pour installer yt-dlp (téléchargement), ffmpeg (conversion) et deno (requis par YouTube).
+3. Double-cliquez sur `ConvertMP4.exe`.
+
+L'application n'est pas signée : si Windows affiche un avertissement, cliquez sur **Informations complémentaires**, puis sur **Exécuter quand même**.
+
+Un site cesse de fonctionner ? Relancez `Installer.cmd` : il met yt-dlp à jour, et c'est souvent suffisant.
+
+### Compiler soi-même
+
+Avec [Rust](https://rustup.rs), dans PowerShell :
 
 ```powershell
 git clone https://github.com/karimbel/ConvertMP4
@@ -18,7 +30,7 @@ Copy-Item -Force target\release\convertmp4-app.exe ConvertMP4.exe
 .\target\release\convertmp4.exe --install
 ```
 
-`--install` passe par winget pour installer yt-dlp (téléchargement), ffmpeg (conversion) et deno (requis par YouTube). Relancez-le pour mettre yt-dlp à jour : c'est le premier réflexe quand un site cesse de fonctionner.
+`--install` fait la même chose que `Installer.cmd`.
 
 ### Pour la traduction (facultatif)
 
