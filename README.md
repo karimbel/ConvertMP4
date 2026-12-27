@@ -2,9 +2,13 @@
 
 ![La fenêtre de ConvertMP4, en forme de cassette VHS](docs/convertmp4.png)
 
+**Une cassette qui convertit et/ou traduit vos vidéos.**
+
+**[Télécharger pour Windows ou Linux](https://github.com/karimbel/ConvertMP4/releases/latest)**
+
 Transforme un lien de réseau social (YouTube, TikTok, Instagram, Facebook, X, Reddit...) ou un fichier vidéo en MP4 H.264 + AAC, lisible partout. Et, si vous voulez, la traduit en français ou en anglais, avec des sous-titres, sans rien envoyer en ligne.
 
-*A small Windows app, shaped like a VHS tape, that turns a social media link into an MP4 and can add French or English subtitles, translated on your own PC. Written in Rust; the interface is in French.*
+*A small app for Windows and Linux, shaped like a VHS tape, that turns a social media link into an MP4 and can add French or English subtitles, translated on your own PC. Written in Rust; the interface is in French.*
 
 ## Installation
 
@@ -24,9 +28,11 @@ Un site cesse de fonctionner ? Relancez `Installer.cmd` : il met yt-dlp à jour,
 2. Lancez une fois `./installer.sh` : il installe ffmpeg avec votre gestionnaire de paquets, et place yt-dlp et deno à côté de l'application. Relancez-le pour mettre yt-dlp à jour.
 3. Lancez `./ConvertMP4`.
 
+La version Linux est toute nouvelle et n'a pas encore été éprouvée comme celle de Windows : [signalez ce qui ne va pas](https://github.com/karimbel/ConvertMP4/issues). Les polices de Windows n'y étant pas disponibles, l'écriture de l'étiquette est différente des images ci-dessous.
+
 ### Compiler soi-même
 
-Avec [Rust](https://rustup.rs), dans PowerShell :
+Avec [Rust](https://rustup.rs). Sous Windows, dans PowerShell :
 
 ```powershell
 git clone https://github.com/karimbel/ConvertMP4
@@ -36,7 +42,19 @@ Copy-Item -Force target\release\convertmp4-app.exe ConvertMP4.exe
 .\target\release\convertmp4.exe --install
 ```
 
-`--install` fait la même chose que `Installer.cmd`. Sous Linux, `cargo build --release` suffit, puis `distribution/installer.sh`.
+`--install` fait la même chose que `Installer.cmd`.
+
+Sous Linux :
+
+```sh
+git clone https://github.com/karimbel/ConvertMP4
+cd ConvertMP4
+cargo build --release
+cp target/release/convertmp4-app distribution/ConvertMP4
+cd distribution
+sh installer.sh
+./ConvertMP4
+```
 
 ### Pour la traduction (facultatif)
 
@@ -52,9 +70,11 @@ outils\whisper\ggml-large-v3-turbo.bin
 outils\whisper\programme\Release\whisper-cli.exe
 ```
 
+Sous Linux, compilez whisper.cpp et placez le programme obtenu ici : `outils/whisper/programme/Release/whisper-cli`. Le reste est identique.
+
 ## Utilisation
 
-Double-cliquez sur `ConvertMP4.exe`, copiez le lien de la vidéo, cliquez sur **Convertir** : le lien se colle tout seul. Le MP4 arrive dans `Vidéos\ConvertMP4`.
+Ouvrez ConvertMP4, copiez le lien de la vidéo, cliquez sur **Convertir** : le lien se colle tout seul. Le MP4 arrive dans `Vidéos\ConvertMP4`.
 
 | Ça convertit | C'est prêt |
 | --- | --- |
@@ -74,11 +94,11 @@ Quand la vidéo est prête, cliquez sur **Traduire en français** ou **Traduire 
 
 Pour corriger une phrase : **Corriger le texte**, enregistrez, puis **Refaire la vidéo**. Supprimez le `.srt` pour refaire la traduction depuis le début.
 
-Tout se passe sur le PC : Whisper (dossier `outils`, à garder à côté de `ConvertMP4.exe`) écrit ce qui est dit, Ollama traduit avec `gemma4:26b`, ou `qwen2.5:7b` à défaut. Comptez 2 minutes pour une vidéo de 3 minutes.
+Tout se passe sur le PC : Whisper (dossier `outils`, à garder à côté de l'application) écrit ce qui est dit, Ollama traduit avec `gemma4:26b`, ou `qwen2.5:7b` à défaut. Comptez 2 minutes pour une vidéo de 3 minutes.
 
 ## Ligne de commande
 
-`target\release\convertmp4.exe` fait la même chose sans fenêtre, avec en plus les listes de liens, les fichiers locaux et les playlists :
+`convertmp4`, à compiler soi-même, fait la même chose sans fenêtre, avec en plus les listes de liens, les fichiers locaux et les playlists :
 
 ```powershell
 convertmp4 "https://www.youtube.com/watch?v=..."
@@ -87,7 +107,7 @@ convertmp4 clip.webm
 convertmp4 --translate fr clip.mp4
 ```
 
-Mettez les liens entre guillemets : PowerShell interprète le caractère `&`. Toutes les options : `convertmp4 --help`.
+Mettez les liens entre guillemets : le terminal interprète le caractère `&`. Toutes les options : `convertmp4 --help`.
 
 ## Sans compte
 
@@ -107,7 +127,7 @@ Ne téléchargez que des vidéos que vous avez le droit de copier.
 
 ## Merci à
 
-[yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [Ollama](https://ollama.com) et [egui](https://github.com/emilk/egui). Aucun n'est inclus dans ce dépôt : chacun garde sa propre licence.
+[yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [Ollama](https://ollama.com) et [egui](https://github.com/emilk/egui). Chacun garde sa propre licence.
 
 ## Licence
 
