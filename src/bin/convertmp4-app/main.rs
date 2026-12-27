@@ -1,0 +1,684 @@
+//! La fenêtre : une cassette VHS où l'on insère un lien.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod cassette;
+mod size;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use convertmp4::args::{Options, is_url};
+use convertmp4::tools::Tools;
+use convertmp4::translate::{Lang, subtitles_of, translate};
+use convertmp4::{Failure, Stage, convert_link, default_output_dir};
+use eframe::egui::epaint::text::VariationCoords;
+use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
+use eframe::egui::{
+    self, Color32, Event, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Frame, Rect,
+    Sense, Stroke, TextStyle, pos2, vec2,
+};
+
+use cassette::{INK, Kind, Pictures, RED, Reels};
+use size::Resizer;
+
+fn main() -> eframe::Result {
+    let running: Arc<Mutex<Option<Arc<Tools>>>> = Arc::default();
+    let app = App {
+        // Un lien passé en argument pré-remplit le champ.
+        url: std::env::args().nth(1).unwrap_or_default(),
+        state: Arc::new(Mutex::new(State::Idle)),
+        running: running.clone(),
+        quality: Quality::FullHd,
+        focused: false,
+        was_busy: false,
+        paste_asked: None,
+        reels: Reels::default(),
+        pictures: None,
+        resizer: Resizer::default(),
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("ConvertMP4")
+            .with_inner_size(cassette::SIZE * size::load())
+            .with_resizable(false)
+            .with_maximize_button(false)
+            // Pas de cadre Windows : la fenêtre a la forme de la cassette.
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_icon(cassette::icon()),
+        centered: true,
+        ..Default::default()
+    };
+    let result = eframe::run_native(
+        "ConvertMP4",
+        options,
+        Box::new(|cc| {
+            style(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
+    );
+    // Fenêtre fermée en plein travail : ne laisse pas yt-dlp ou ffmpeg tourner seuls.
+    if let Some(tools) = running.lock().unwrap().take() {
+        tools.cancel();
+    }
+    result
+}
+
+#[derive(Clone)]
+enum State {
+    Idle,
+    Busy(Stage),
+    Done(Ready),
+    /// L'échec, et la vidéo sur laquelle on travaillait s'il y en avait une.
+    Failed(Failure, Option<Ready>),
+}
+
+/// Vidéo affichée avec ses boutons.
+#[derive(Clone)]
+struct Ready {
+    title: String,
+    files: Vec<PathBuf>,
+    warning: Option<String>,
+    /// Vidéo du PC, pas encore traduite.
+    local: bool,
+    /// La vidéo d'origine et la langue, si c'est une traduction.
+    translated: Option<(PathBuf, Lang)>,
+}
+
+impl Ready {
+    fn local(file: PathBuf) -> Self {
+        Ready {
+            title: "Prête à traduire".into(),
+            files: vec![file],
+            warning: None,
+            local: true,
+            translated: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Quality {
+    Hd,
+    FullHd,
+    Max,
+}
+
+impl Quality {
+    const ALL: [Quality; 3] = [Quality::Hd, Quality::FullHd, Quality::Max];
+
+    fn label(self) -> &'static str {
+        match self {
+            Quality::Hd => "720p",
+            Quality::FullHd => "1080p",
+            Quality::Max => "4K",
+        }
+    }
+
+    fn resolution(self) -> u32 {
+        match self {
+            Quality::Hd => 720,
+            Quality::FullHd => 1080,
+            Quality::Max => 2160,
+        }
+    }
+}
+
+struct App {
+    url: String,
+    state: Arc<Mutex<State>>,
+    running: Arc<Mutex<Option<Arc<Tools>>>>,
+    quality: Quality,
+    focused: bool,
+    was_busy: bool,
+    /// Quand « Convertir », cliqué sans lien, a demandé le contenu du presse-papiers.
+    paste_asked: Option<Instant>,
+    reels: Reels,
+    pictures: Option<Pictures>,
+    resizer: Resizer,
+}
+
+impl eframe::App for App {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.resizer.fit(ctx, input);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
+            // Pendant un changement de taille, egui connaît la fenêtre avec une image de retard.
+            ui.set_clip_rect(Rect::EVERYTHING);
+            self.receive(ui);
+            let state = self.state.lock().unwrap().clone();
+            let busy = matches!(state, State::Busy(_));
+            if self.was_busy && matches!(state, State::Done(_)) {
+                // Le champ se vide : prêt pour la vidéo suivante.
+                self.url.clear();
+            }
+            self.was_busy = busy;
+
+            // Sans barre de titre, la cassette se déplace en la prenant n'importe où.
+            let shell = Rect::from_min_size(pos2(0.0, 0.0), cassette::SIZE);
+            if ui.interact(shell, egui::Id::unique("coque"), Sense::drag()).drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            self.reels.advance(ui.ctx(), tape_moved(&state), busy);
+            self.resizer.handle(ui);
+            let pictures = self.pictures.get_or_insert_with(|| Pictures::load(ui.ctx()));
+            pictures.sharpen(ui.ctx());
+            cassette::draw(ui.painter(), pictures, &self.reels);
+            cassette::window_buttons(ui);
+            ui.add_enabled_ui(!busy, |ui| {
+                self.show_slot(ui);
+                self.show_quality(ui);
+            });
+            self.show_state(ui, &state);
+        });
+    }
+}
+
+/// Part de la bande déjà passée à droite ; la traduction compte pour un seul trajet.
+fn tape_moved(state: &State) -> f32 {
+    let step = |done: f32, p: u32| (done + p as f32 / 100.0) / 3.0;
+    match state {
+        State::Idle | State::Failed(..) => 0.0,
+        State::Done(ready) if ready.local => 0.0,
+        State::Done(_) => 1.0,
+        State::Busy(stage) => match *stage {
+            Stage::Connecting => 0.0,
+            Stage::Downloading(p) | Stage::Converting(p) => p as f32 / 100.0,
+            Stage::Transcribing(p) => step(0.0, p),
+            Stage::Translating(p) => step(1.0, p),
+            Stage::Burning(p) => step(2.0, p),
+        },
+    }
+}
+
+impl App {
+    /// Vidéo glissée dans la fenêtre, ou lien collé n'importe où.
+    fn receive(&mut self, ui: &mut egui::Ui) {
+        if matches!(*self.state.lock().unwrap(), State::Busy(_)) {
+            return;
+        }
+        let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
+        if let Some(file) = dropped.filter(|file| file.is_file()) {
+            self.url.clear();
+            *self.state.lock().unwrap() = State::Done(Ready::local(file));
+        }
+
+        let asked = self.paste_asked.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        let in_field = ui.memory(|m| m.has_focus(field_id()));
+        if in_field && !asked {
+            return;
+        }
+        let pasted = ui.input_mut(|i| {
+            let at = i.events.iter().position(|e| matches!(e, Event::Paste(_)))?;
+            match i.events.remove(at) {
+                Event::Paste(text) => Some(text),
+                _ => None,
+            }
+        });
+        if let Some(text) = pasted {
+            self.url = text.trim().to_string();
+            self.paste_asked = None;
+            if asked {
+                self.start(ui.ctx());
+            }
+        }
+    }
+
+    /// Sous le volet : le lien et la touche principale.
+    fn show_slot(&mut self, ui: &mut egui::Ui) {
+        let empty = self.url.trim().is_empty();
+        let label = if self.url.contains('\\') { "Ouvrir" } else { "Convertir" };
+        let (hint, text) = if ui.is_enabled() {
+            (Color32::from_rgb(0xA4, 0xA9, 0xAE), Color32::from_rgb(0xF1, 0xF2, 0xF3))
+        } else {
+            (Color32::from_rgb(0x7D, 0x82, 0x87), Color32::from_rgb(0x7D, 0x82, 0x87))
+        };
+        ui.visuals_mut().weak_text_color = Some(hint);
+        let field = egui::TextEdit::singleline(&mut self.url)
+            .id(field_id())
+            .frame(Frame::NONE)
+            .font(cassette::plain(38.0))
+            .text_color(text)
+            .hint_text("Lien de la vidéo")
+            .align(egui::Align2::LEFT_CENTER);
+        let field = ui.put(cassette::FIELD.shrink2(vec2(16.0, 6.0)).translate(vec2(0.0, 1.5)), field);
+        if !self.focused {
+            field.request_focus();
+            self.focused = true;
+        }
+        if field.has_focus() {
+            cassette::field_ring(ui.painter());
+        }
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let clicked = cassette::key(ui, cassette::MAIN_KEY, label, Kind::Lit, 37.0);
+        if clicked && empty {
+            self.paste_asked = Some(Instant::now());
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        } else if !empty && (clicked || enter) {
+            self.start(ui.ctx());
+        }
+    }
+
+    /// En bas de l'étiquette, à la place de « VHS Standard T-120 ».
+    fn show_quality(&mut self, ui: &mut egui::Ui) {
+        let choices = Quality::ALL.map(|quality| (quality.label(), quality == self.quality));
+        if let Some(choice) = cassette::selector(ui, choices) {
+            self.quality = Quality::ALL[choice];
+        }
+    }
+
+    /// Le message écrit sur l'étiquette, et les touches du bas.
+    fn show_state(&mut self, ui: &mut egui::Ui, state: &State) {
+        match state {
+            State::Idle => {
+                let note = if ui.input(|i| !i.raw.hovered_files.is_empty()) {
+                    Note::new("Lâchez-la ici !", INK).line("La vidéo sera prête à traduire.", 2)
+                } else if self.url.contains('\\') {
+                    Note::new("Tout est prêt", INK).line("Cliquez sur Ouvrir.", 1)
+                } else if !self.url.trim().is_empty() {
+                    Note::new("Tout est prêt", INK).line("Cliquez sur Convertir.", 1)
+                } else {
+                    Note::new("Collez un lien", INK).line("YouTube, X, TikTok, Instagram...", 1)
+                };
+                let last = match self.quality {
+                    Quality::Max => "La 4K est plus lente à préparer.",
+                    _ => "Ou glissez ici une vidéo du PC\npour la traduire.",
+                };
+                write_note(ui, note.line(last, 2));
+            }
+            State::Busy(stage) => self.show_progress(ui, *stage),
+            State::Done(ready) => {
+                let mut note = Note::new(&ready.title, INK).line(&file_name(ready), 1);
+                note = match (&ready.warning, &ready.translated) {
+                    (Some(warning), _) => note.line(warning, 2),
+                    (None, Some((_, lang))) => {
+                        note.line(&format!("Sous-titres en {}", lang.name()), 1)
+                    }
+                    (None, None) if ready.local => note.line("Choisissez la langue en bas.", 1),
+                    (None, None) => note.line("Rangée dans Vidéos\\ConvertMP4", 1),
+                };
+                write_note(ui, note);
+                self.show_actions(ui, ready);
+            }
+            State::Failed(failure, before) => {
+                let (title, detail) = explain(failure, before.is_some());
+                write_note(ui, Note::new(title, RED).line(&detail, 3));
+                if let Some(before) = before {
+                    self.show_actions(ui, before);
+                } else if normalize(&self.url).is_some()
+                    && cassette::key(ui, cassette::SINGLE_KEY, "Réessayer", Kind::Lit, 34.0)
+                {
+                    self.start(ui.ctx());
+                }
+            }
+        }
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        if let Some(file) = local_file(&self.url) {
+            self.url.clear();
+            *self.state.lock().unwrap() = State::Done(Ready::local(file));
+            return;
+        }
+        let url = match normalize(&self.url) {
+            Some(url) => url,
+            None => {
+                let failure = Failure::Other("ce texte n'est pas un lien de vidéo".into());
+                *self.state.lock().unwrap() = State::Failed(failure, None);
+                return;
+            }
+        };
+        self.url = url.clone();
+        let quality = self.quality;
+        self.run(ctx, Stage::Connecting, None, move |tools, status| {
+            let options = Options {
+                inputs: Vec::new(),
+                output: None,
+                jobs: 1,
+                resolution: Some(quality.resolution()),
+                best: quality == Quality::Max,
+                playlist: false,
+                cookies: None,
+                translate: None,
+            };
+            let result = convert_link(&url, &default_output_dir(), 0, &options, tools, status)?;
+            Ok(Ready {
+                title: match result.files.len() {
+                    1 => "C'est prêt !".to_string(),
+                    n => format!("{n} vidéos prêtes !"),
+                },
+                files: result.files,
+                warning: result.warning,
+                local: false,
+                translated: None,
+            })
+        });
+    }
+
+    /// Traduit `source` ; après une correction des sous-titres, refait seulement l'incrustation.
+    fn translate(&self, ctx: &egui::Context, source: PathBuf, lang: Lang, before: Ready) {
+        self.run(ctx, Stage::Transcribing(0), Some(before), move |tools, status| {
+            let dir = source.parent().unwrap_or(Path::new(""));
+            let file = translate(&source, dir, lang, tools, status)?;
+            Ok(Ready {
+                title: "Et voilà !".to_string(),
+                files: vec![file],
+                warning: None,
+            local: false,
+                translated: Some((source, lang)),
+            })
+        });
+    }
+
+    /// Travaille hors du fil d'affichage. `before` : ce qui revient à l'écran si on annule.
+    fn run(
+        &self,
+        ctx: &egui::Context,
+        first: Stage,
+        before: Option<Ready>,
+        work: impl FnOnce(&Tools, &dyn Fn(Stage)) -> Result<Ready, Failure> + Send + 'static,
+    ) {
+        *self.state.lock().unwrap() = State::Busy(first);
+        let needs_download = matches!(first, Stage::Connecting);
+        let (state, running, ctx) = (self.state.clone(), self.running.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let set = |new: State| {
+                *state.lock().unwrap() = new;
+                ctx.request_repaint();
+            };
+            let result = Tools::find(needs_download, true)
+                .map_err(Failure::from)
+                .and_then(|tools| {
+                    let tools = Arc::new(tools);
+                    *running.lock().unwrap() = Some(tools.clone());
+                    work(&tools, &|stage| set(State::Busy(stage)))
+                });
+            *running.lock().unwrap() = None;
+            set(match (result, before) {
+                (Ok(ready), _) => State::Done(ready),
+                (Err(Failure::Cancelled), Some(before)) => State::Done(before),
+                (Err(Failure::Cancelled), None) => State::Idle,
+                (Err(failure), before) => State::Failed(failure, before),
+            });
+        });
+    }
+
+    fn show_progress(&self, ui: &mut egui::Ui, stage: Stage) {
+        let (percent, line) = match stage {
+            Stage::Connecting => (None, "Recherche de la vidéo"),
+            Stage::Downloading(p) => (Some(p), "Téléchargement"),
+            Stage::Converting(p) => (Some(p), "Conversion en MP4"),
+            Stage::Transcribing(p) => (Some(p), "Étape 1 sur 3 : écoute de la vidéo"),
+            Stage::Translating(0) => (None, "Étape 2 sur 3 : préparation,\nenviron 1 minute"),
+            Stage::Translating(p) => (Some(p), "Étape 2 sur 3 : traduction"),
+            Stage::Burning(p) => (Some(p), "Étape 3 sur 3 : ajout des sous-titres"),
+        };
+        let mut note = match percent {
+            Some(p) => Note::new(&format!("{p} %"), INK),
+            None => Note::new("Un instant...", INK),
+        };
+        if percent.is_some() {
+            note.title_size = 70.0;
+        }
+        write_note(ui, note.line(line, 2));
+        if cassette::key(ui, cassette::SINGLE_KEY, "Annuler", Kind::Plain, 34.0)
+            && let Some(tools) = self.running.lock().unwrap().clone()
+        {
+            // taskkill prend un instant : hors du fil d'affichage.
+            std::thread::spawn(move || tools.cancel());
+        }
+    }
+
+    /// Quatre touches, l'action la plus probable en rose.
+    fn show_actions(&self, ui: &mut egui::Ui, ready: &Ready) {
+        let Some(file) = ready.files.first() else {
+            return;
+        };
+        let mut key = |place: usize, text: &str| {
+            let kind = if place == 0 { Kind::Lit } else { Kind::Plain };
+            cassette::key(ui, cassette::bottom_key(place), text, kind, 34.0)
+        };
+        if key(0, "Lire la vidéo") {
+            explorer(&format!("\"{}\"", file.display()));
+        }
+        if key(1, "Ouvrir le dossier") {
+            explorer(&format!("/select,\"{}\"", file.display()));
+        }
+        let wanted = match &ready.translated {
+            None => {
+                let french = key(2, "Traduire en français").then_some(Lang::French);
+                let english = key(3, "Traduire en anglais").then_some(Lang::English);
+                french.or(english).map(|lang| (file.clone(), lang))
+            }
+            Some((source, lang)) => {
+                if key(2, "Corriger le texte") {
+                    let _ = Command::new("notepad.exe").arg(subtitles_of(file)).spawn();
+                }
+                key(3, "Refaire la vidéo").then(|| (source.clone(), *lang))
+            }
+        };
+        if let Some((source, lang)) = wanted {
+            self.translate(ui.ctx(), source, lang, ready.clone());
+        }
+    }
+}
+
+fn field_id() -> egui::Id {
+    egui::Id::unique("lien")
+}
+
+fn file_name(ready: &Ready) -> String {
+    let name = ready.files.first().and_then(|f| f.file_name());
+    name.unwrap_or_default().to_string_lossy().into_owned()
+}
+
+fn explain(failure: &Failure, translating: bool) -> (&'static str, String) {
+    match failure {
+        Failure::NeedsLogin(_) => (
+            "Accès refusé",
+            "Le site refuse cette vidéo : elle est peut-être privée, ou réservée aux personnes \
+             connectées."
+                .to_string(),
+        ),
+        other if translating => ("Pas de traduction", capitalized(&other.to_string())),
+        other => ("Ça n'a pas marché", capitalized(&other.to_string())),
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// Ce qui est écrit sur l'étiquette.
+struct Note {
+    title: String,
+    /// Taille du titre, dans les cotes de la photo modèle.
+    title_size: f32,
+    color: Color32,
+    /// Texte et nombre de lignes au plus.
+    lines: Vec<(String, usize)>,
+}
+
+impl Note {
+    fn new(title: &str, color: Color32) -> Self {
+        Note {
+            title: title.to_string(),
+            title_size: 50.0,
+            color,
+            lines: Vec::new(),
+        }
+    }
+
+    fn line(mut self, text: &str, rows: usize) -> Self {
+        self.lines.push((text.to_string(), rows));
+        self
+    }
+}
+
+/// Écrit sur les lignes imprimées de l'étiquette : le titre à la main, puis trois lignes au plus.
+fn write_note(ui: &mut egui::Ui, note: Note) {
+    let painter = ui.painter();
+    let (left, width) = (cassette::LABEL_LEFT, cassette::LABEL_WIDTH);
+    let title = |size| {
+        let font = FontId::new(cassette::length(size), FontFamily::Name("main".into()));
+        painter.layout_no_wrap(note.title.clone(), font, note.color)
+    };
+    let mut galley = title(note.title_size);
+    if galley.size().x > width {
+        galley = title(note.title_size * width / galley.size().x * 0.98);
+    }
+    cassette::write(painter, left, cassette::TITLE_LINE, galley, note.color);
+
+    let color = Color32::from_rgb(0x22, 0x26, 0x2C);
+    let lines = cassette::TEXT_LINES;
+    let mut next = 0;
+    let mut elided = false;
+    for (text, rows) in &note.lines {
+        let free = lines.len() - next;
+        if free == 0 {
+            elided = true;
+            break;
+        }
+        let mut format = TextFormat::simple(cassette::plain(33.0), color);
+        format.line_height = Some(lines[1] - lines[0]);
+        let mut job = LayoutJob::single_section(text.clone(), format);
+        job.wrap = TextWrapping {
+            max_width: width,
+            max_rows: free.min(*rows),
+            break_anywhere: *rows == 1,
+            ..Default::default()
+        };
+        let galley = painter.layout_job(job);
+        elided |= galley.elided;
+        let used = galley.rows.len();
+        cassette::write(painter, left, lines[next], galley, color);
+        next += used;
+    }
+    if elided {
+        let area = Rect::from_min_max(
+            pos2(left, cassette::TITLE_LINE),
+            pos2(left + width, lines[2] + 5.0),
+        );
+        let full: Vec<&str> = note.lines.iter().map(|(text, _)| text.as_str()).collect();
+        ui.interact(area, egui::Id::unique("note"), Sense::hover()).on_hover_text(full.join("\n"));
+    }
+}
+
+#[cfg(windows)]
+fn explorer(raw: &str) {
+    use std::os::windows::process::CommandExt;
+    let _ = Command::new("explorer.exe").raw_arg(raw).spawn();
+}
+
+#[cfg(not(windows))]
+fn explorer(raw: &str) {
+    let path = raw.trim_start_matches("/select,").trim_matches('"');
+    let _ = Command::new("xdg-open").arg(path).spawn();
+}
+
+/// Chemin d'une vidéo du PC, collé ou reçu en argument.
+fn local_file(raw: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(raw.trim().trim_matches('"'));
+    (path.is_absolute() && path.is_file()).then_some(path)
+}
+
+/// Accepte aussi un lien collé sans « https:// ».
+fn normalize(raw: &str) -> Option<String> {
+    let raw = raw.trim().trim_matches('"');
+    if raw.is_empty() || raw.contains(char::is_whitespace) {
+        return None;
+    }
+    if is_url(raw) {
+        return Some(raw.to_string());
+    }
+    let host = raw.split('/').next().unwrap_or_default();
+    (host.contains('.') && !raw.contains(['\\', ':'])).then(|| format!("https://{raw}"))
+}
+
+fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("gras".into()))
+}
+
+fn style(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
+    // Le thème reste celui de Windows (barre de titre) ; seul l'intérieur a ses propres couleurs.
+    ctx.all_styles_mut(|style| {
+        for text_style in [TextStyle::Body, TextStyle::Button] {
+            style.text_styles.insert(text_style, FontId::proportional(16.0));
+        }
+        style.visuals = egui::Visuals::light();
+        let visuals = &mut style.visuals;
+        visuals.override_text_color = None;
+        visuals.widgets.noninteractive.fg_stroke.color = INK;
+        // Les touches indisponibles ont leurs propres couleurs : pas de voile en plus.
+        visuals.disabled_alpha = 1.0;
+        visuals.selection.bg_fill = Color32::from_rgb(0x8A, 0x20, 0x49);
+        visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+        visuals.widgets.inactive.fg_stroke.color = INK;
+        style.spacing.button_padding = vec2(8.0, 6.0);
+        style.spacing.item_spacing = vec2(8.0, 6.0);
+    });
+}
+
+/// Bahnschrift, et Segoe Print pour l'écriture à la main : fournies avec Windows.
+/// À défaut, la police d'egui.
+fn fonts() -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+    let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+    let dir = Path::new(&windows).join("Fonts");
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    for (name, file, weight) in [
+        ("normal", "bahnschrift.ttf", Some(400.0)),
+        ("gras", "bahnschrift.ttf", Some(600.0)),
+        ("main", "segoeprb.ttf", None),
+    ] {
+        let mut family = fallback.clone();
+        if let Ok(bytes) = std::fs::read(dir.join(file)) {
+            let tweak = FontTweak {
+                coords: VariationCoords::new(weight.map(|w| (b"wght", w))),
+                ..Default::default()
+            };
+            let data = FontData::from_owned(bytes).tweak(tweak);
+            fonts.font_data.insert(name.into(), Arc::new(data));
+            family.insert(0, name.into());
+        }
+        let key = match name {
+            "normal" => FontFamily::Proportional,
+            _ => FontFamily::Name(name.into()),
+        };
+        fonts.families.insert(key, family);
+    }
+    fonts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{local_file, normalize};
+
+    #[test]
+    fn links_are_normalized() {
+        assert_eq!(normalize("  https://x.com/a/1 \n").unwrap(), "https://x.com/a/1");
+        assert_eq!(normalize("x.com/a/status/1").unwrap(), "https://x.com/a/status/1");
+        assert_eq!(normalize("bonjour"), None);
+        assert_eq!(normalize("ma vidéo.mp4"), None);
+        assert_eq!(normalize("C:\\a.mp4"), None);
+        assert_eq!(normalize(""), None);
+    }
+
+    #[test]
+    fn local_files_are_recognized() {
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(local_file(&format!(" \"{}\" ", exe.display())), Some(exe));
+        assert_eq!(local_file("https://x.com/a/1"), None);
+        assert_eq!(local_file("C:\\absent.mp4"), None);
+    }
+}

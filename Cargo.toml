@@ -1,0 +1,16 @@
+[package]
+name = "convertmp4"
+version = "0.1.0"
+edition = "2024"
+description = "Transforme un lien de réseau social (ou un fichier vidéo) en MP4 lisible partout"
+license = "MIT"
+repository = "https://github.com/karimbel/ConvertMP4"
+
+[profile.release]
+lto = "thin"
+opt-level = 2
+strip = true
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "clipboard"] }
+serde_json = "1.0.157"
