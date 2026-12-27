@@ -85,6 +85,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             style(&cc.egui_ctx);
+            no_frame(cc);
             Ok(Box::new(app))
         }),
     );
@@ -856,6 +857,21 @@ fn normalize(raw: &str) -> Option<String> {
 fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("gras".into()))
 }
+
+/// Windows 11 entoure même une fenêtre transparente d'un filet arrondi et d'une ombre : seule la
+/// cassette doit se voir.
+#[cfg(windows)]
+fn no_frame(cc: &eframe::CreationContext) {
+    use winit::platform::windows::{CornerPreference, WindowExtWindows};
+    if let Some(window) = cc.winit_window() {
+        window.set_undecorated_shadow(false);
+        window.set_border_color(None);
+        window.set_corner_preference(CornerPreference::DoNotRound);
+    }
+}
+
+#[cfg(not(windows))]
+fn no_frame(_: &eframe::CreationContext) {}
 
 fn style(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
