@@ -47,10 +47,12 @@ Tout est gratuit et vient des pages officielles de ces projets. Si la place manq
 
 La roue dentée, en haut à droite, montre les mises à jour de ConvertMP4 et de ses outils. Un point rose signale qu'il y en a. Gardez cochées celles que vous voulez, puis cliquez sur **Mettre à jour** : si ConvertMP4 lui-même a changé, il redémarre tout seul.
 
+![Écran des mises à jour, ConvertMP4 et ses outils à cocher](docs/mises-a-jour.png)
+
 Un site cesse de fonctionner ? Mettre yt-dlp à jour suffit souvent.
 
 - ffmpeg change tous les jours : il n'est proposé que s'il a plus de trois mois.
-- Un Ollama installé sans ConvertMP4 est « géré à part » : il se met à jour de son côté.
+- « Géré à part » : cet outil était déjà sur le PC, installé sans ConvertMP4, qui s'en sert sans y toucher. Mettez-le à jour depuis son propre site.
 - À chaque ouverture, l'application lit les numéros des dernières versions sur GitHub. Elle n'envoie rien sur vous ni sur vos vidéos.
 
 ### Désinstaller
