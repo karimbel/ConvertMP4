@@ -104,8 +104,13 @@ pub fn create_dir(dir: &Path) -> Result<(), String> {
 pub fn default_output_dir() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
-        .map(|home| PathBuf::from(home).join("Videos"))
-        .filter(|videos| videos.is_dir())
+        .and_then(|home| {
+            // « Vidéos » : nom du dossier sur un Linux en français.
+            ["Videos", "Vidéos"]
+                .map(|name| Path::new(&home).join(name))
+                .into_iter()
+                .find(|videos| videos.is_dir())
+        })
         .map(|videos| videos.join("ConvertMP4"))
         .unwrap_or_else(|| PathBuf::from("videos"))
 }

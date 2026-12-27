@@ -1,0 +1,21 @@
+CONVERTMP4
+
+Une cassette VHS qui convertit et/ou traduit vos vidéos.
+
+PREMIÈRE FOIS
+1. Dans un terminal, ouvert dans ce dossier : ./installer.sh
+   Il installe ffmpeg, yt-dlp et deno, dont l'application a besoin.
+2. Lancez l'application : ./ConvertMP4
+
+ENSUITE
+Copiez le lien d'une vidéo, cliquez sur Convertir : le lien se colle tout seul.
+Le MP4 arrive dans Vidéos/ConvertMP4.
+
+UN SITE NE MARCHE PLUS ?
+Relancez ./installer.sh : il met yt-dlp à jour.
+
+TRADUIRE UNE VIDÉO
+La traduction demande une installation à part (environ 20 Go), expliquée ici :
+https://github.com/karimbel/ConvertMP4#pour-la-traduction-facultatif
+
+Ne téléchargez que des vidéos que vous avez le droit de copier.

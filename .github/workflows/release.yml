@@ -1,0 +1,70 @@
+# Fabrique les versions Windows et Linux.
+# Un tag « v0.1.0 » les fabrique et publie la Release.
+name: Versions Windows et Linux
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: 1
+
+jobs:
+  fabriquer:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, cible: x86_64-pc-windows-msvc, nom: windows-x64 }
+          # Une version ancienne d'Ubuntu : le programme marche aussi sur les plus récentes.
+          - { os: ubuntu-22.04, cible: x86_64-unknown-linux-gnu, nom: linux-x64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Windows : rien d'autre à installer sur un PC neuf.
+      RUSTFLAGS: ${{ matrix.nom == 'windows-x64' && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked --target ${{ matrix.cible }}
+      - name: Composer l'archive
+        run: |
+          mkdir -p sortie/ConvertMP4
+          cp LICENSE sortie/ConvertMP4/LICENSE.txt
+          cp distribution/LISEZ-MOI-${{ matrix.nom == 'windows-x64' && 'windows' || 'linux' }}.txt sortie/ConvertMP4/LISEZ-MOI.txt
+          python distribution/licences.py sortie/ConvertMP4/LICENCES-TIERS.txt ${{ matrix.cible }}
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "${{ matrix.nom }}" = windows-x64 ]; then
+            cp target/${{ matrix.cible }}/release/convertmp4-app.exe sortie/ConvertMP4/ConvertMP4.exe
+            cp Installer.cmd sortie/ConvertMP4/
+            cd sortie && 7z a -tzip "ConvertMP4-$version-windows-x64.zip" ConvertMP4
+          else
+            install -m 755 target/${{ matrix.cible }}/release/convertmp4-app sortie/ConvertMP4/ConvertMP4
+            install -m 755 distribution/installer.sh sortie/ConvertMP4/
+            cd sortie && tar czf "ConvertMP4-$version-linux-x64.tar.gz" ConvertMP4
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.nom }}
+          path: |
+            sortie/*.zip
+            sortie/*.tar.gz
+          if-no-files-found: error
+
+  publier:
+    needs: fabriquer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: fichiers
+      - run: gh release create "$GITHUB_REF_NAME" fichiers/windows-x64/*.zip fichiers/linux-x64/*.tar.gz --verify-tag --title "ConvertMP4 ${GITHUB_REF_NAME#v}" --notes-file distribution/release.md
+        env:
+          GH_TOKEN: ${{ github.token }}

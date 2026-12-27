@@ -38,8 +38,9 @@ impl Tools {
         let ffprobe = get("ffprobe", true);
         if !missing.is_empty() {
             return Err(format!(
-                "Il manque {}. Lancez « Installer.cmd », fourni avec l'application.",
-                missing.join(", ")
+                "Il manque {}. Lancez « {} », fourni avec l'application.",
+                missing.join(", "),
+                if cfg!(windows) { "Installer.cmd" } else { "installer.sh" }
             ));
         }
         // yt-dlp cherche lui-même ffmpeg et deno (nécessaire à YouTube) dans le PATH.
@@ -138,6 +139,7 @@ impl Tools {
         if running.cancelled {
             return Err(std::io::Error::other("annulé"));
         }
+        own_group(cmd);
         let child = cmd.spawn()?;
         running.pids.push(child.id());
         Ok(child)
@@ -189,6 +191,24 @@ impl Tools {
     }
 }
 
+/// Hors de Windows, chaque programme a son groupe : `kill_tree` arrête aussi ses enfants.
+#[cfg(unix)]
+fn own_group(cmd: &mut Command) {
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
+}
+
+#[cfg(not(unix))]
+fn own_group(_: &mut Command) {}
+
+#[cfg(unix)]
+fn kill_tree(pid: u32) {
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(unix))]
 fn kill_tree(pid: u32) {
     let mut cmd = Command::new("taskkill");
     cmd.args(["/T", "/F", "/PID", &pid.to_string()])
@@ -209,6 +229,9 @@ fn hide_window(cmd: &mut Command) {
 fn hide_window(_: &mut Command) {}
 
 pub fn install() -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("lancez plutôt « installer.sh », fourni avec l'application".into());
+    }
     println!("Installation de yt-dlp (avec ffmpeg et deno) par winget...");
     // winget renvoie aussi un code d'erreur quand tout est déjà à jour : seul le résultat compte.
     Command::new("winget")
@@ -263,4 +286,27 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
 fn locate(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     let file = format!("{name}{}", env::consts::EXE_SUFFIX);
     dirs.iter().map(|d| d.join(&file)).find(|p| p.is_file())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// yt-dlp lance ffmpeg : annuler doit arrêter les deux.
+    #[test]
+    fn cancel_stops_children_too() {
+        let tools = Tools::find(false, false).unwrap();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo $!; wait"]).stdout(Stdio::piped());
+        let mut child = tools.spawn(&mut cmd).unwrap();
+        let mut line = String::new();
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        std::io::BufRead::read_line(&mut out, &mut line).unwrap();
+        tools.cancel();
+        assert!(!tools.wait(&mut child).unwrap().success());
+        // La sortie ne se ferme que lorsque l'enfant est arrêté lui aussi.
+        let start = std::time::Instant::now();
+        std::io::Read::read_to_string(&mut out, &mut line).unwrap();
+        assert!(start.elapsed().as_secs() < 5);
+    }
 }

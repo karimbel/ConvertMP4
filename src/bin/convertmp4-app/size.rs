@@ -100,8 +100,12 @@ fn resize(ctx: &egui::Context, scale: f32) -> f32 {
 }
 
 fn memo() -> Option<PathBuf> {
-    let local = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(local).join("ConvertMP4").join("taille.txt"))
+    let local = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+    } else {
+        PathBuf::from(std::env::var_os("HOME")?).join(".local").join("share")
+    };
+    Some(local.join("ConvertMP4").join("taille.txt"))
 }
 
 /// Taille choisie la dernière fois (1 : celle d'origine).

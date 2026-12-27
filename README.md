@@ -8,15 +8,21 @@ Transforme un lien de réseau social (YouTube, TikTok, Instagram, Facebook, X, R
 
 ## Installation
 
-Il faut Windows 10 ou 11.
+### Windows 10 ou 11
 
-1. Téléchargez le `.zip` de la [dernière version](https://github.com/karimbel/ConvertMP4/releases/latest) et décompressez-le où vous voulez.
+1. Téléchargez le fichier `windows-x64.zip` de la [dernière version](https://github.com/karimbel/ConvertMP4/releases/latest) et décompressez-le où vous voulez.
 2. Double-cliquez sur `Installer.cmd`, une seule fois. Il passe par winget pour installer yt-dlp (téléchargement), ffmpeg (conversion) et deno (requis par YouTube).
 3. Double-cliquez sur `ConvertMP4.exe`.
 
 L'application n'est pas signée : si Windows affiche un avertissement, cliquez sur **Informations complémentaires**, puis sur **Exécuter quand même**.
 
 Un site cesse de fonctionner ? Relancez `Installer.cmd` : il met yt-dlp à jour, et c'est souvent suffisant.
+
+### Linux (x86-64)
+
+1. Téléchargez le fichier `linux-x64.tar.gz` de la [dernière version](https://github.com/karimbel/ConvertMP4/releases/latest) et décompressez-le.
+2. Lancez une fois `./installer.sh` : il installe ffmpeg avec votre gestionnaire de paquets, et place yt-dlp et deno à côté de l'application. Relancez-le pour mettre yt-dlp à jour.
+3. Lancez `./ConvertMP4`.
 
 ### Compiler soi-même
 
@@ -30,7 +36,7 @@ Copy-Item -Force target\release\convertmp4-app.exe ConvertMP4.exe
 .\target\release\convertmp4.exe --install
 ```
 
-`--install` fait la même chose que `Installer.cmd`.
+`--install` fait la même chose que `Installer.cmd`. Sous Linux, `cargo build --release` suffit, puis `distribution/installer.sh`.
 
 ### Pour la traduction (facultatif)
 

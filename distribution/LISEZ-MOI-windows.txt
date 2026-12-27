@@ -1,0 +1,25 @@
+CONVERTMP4
+
+Une cassette VHS qui convertit et/ou traduit vos vidéos.
+
+PREMIÈRE FOIS
+1. Décompressez tout le dossier (ne lancez rien depuis le .zip).
+2. Double-cliquez sur Installer.cmd. Il installe les trois programmes
+   gratuits dont l'application a besoin : yt-dlp, ffmpeg et deno.
+3. Double-cliquez sur ConvertMP4.exe.
+
+Windows affiche un avertissement ? L'application n'est pas signée. Cliquez sur
+« Informations complémentaires », puis sur « Exécuter quand même ».
+
+ENSUITE
+Copiez le lien d'une vidéo, cliquez sur Convertir : le lien se colle tout seul.
+Le MP4 arrive dans Vidéos\ConvertMP4.
+
+UN SITE NE MARCHE PLUS ?
+Relancez Installer.cmd : il met yt-dlp à jour.
+
+TRADUIRE UNE VIDÉO
+La traduction demande une installation à part (environ 20 Go), expliquée ici :
+https://github.com/karimbel/ConvertMP4#pour-la-traduction-facultatif
+
+Ne téléchargez que des vidéos que vous avez le droit de copier.

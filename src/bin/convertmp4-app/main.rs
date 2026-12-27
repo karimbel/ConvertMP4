@@ -235,7 +235,7 @@ impl App {
     /// Sous le volet : le lien et la touche principale.
     fn show_slot(&mut self, ui: &mut egui::Ui) {
         let empty = self.url.trim().is_empty();
-        let label = if self.url.contains('\\') { "Ouvrir" } else { "Convertir" };
+        let label = if is_path(&self.url) { "Ouvrir" } else { "Convertir" };
         let (hint, text) = if ui.is_enabled() {
             (Color32::from_rgb(0xA4, 0xA9, 0xAE), Color32::from_rgb(0xF1, 0xF2, 0xF3))
         } else {
@@ -281,7 +281,7 @@ impl App {
             State::Idle => {
                 let note = if ui.input(|i| !i.raw.hovered_files.is_empty()) {
                     Note::new("Lâchez-la ici !", INK).line("La vidéo sera prête à traduire.", 2)
-                } else if self.url.contains('\\') {
+                } else if is_path(&self.url) {
                     Note::new("Tout est prêt", INK).line("Cliquez sur Ouvrir.", 1)
                 } else if !self.url.trim().is_empty() {
                     Note::new("Tout est prêt", INK).line("Cliquez sur Convertir.", 1)
@@ -303,7 +303,7 @@ impl App {
                         note.line(&format!("Sous-titres en {}", lang.name()), 1)
                     }
                     (None, None) if ready.local => note.line("Choisissez la langue en bas.", 1),
-                    (None, None) => note.line("Rangée dans Vidéos\\ConvertMP4", 1),
+                    (None, None) => note.line(if cfg!(windows) { "Rangée dans Vidéos\\ConvertMP4" } else { "Rangée dans Vidéos/ConvertMP4" }, 1),
                 };
                 write_note(ui, note);
                 self.show_actions(ui, ready);
@@ -447,10 +447,10 @@ impl App {
             cassette::key(ui, cassette::bottom_key(place), text, kind, 34.0)
         };
         if key(0, "Lire la vidéo") {
-            explorer(&format!("\"{}\"", file.display()));
+            open(file);
         }
         if key(1, "Ouvrir le dossier") {
-            explorer(&format!("/select,\"{}\"", file.display()));
+            show_in_folder(file);
         }
         let wanted = match &ready.translated {
             None => {
@@ -460,7 +460,7 @@ impl App {
             }
             Some((source, lang)) => {
                 if key(2, "Corriger le texte") {
-                    let _ = Command::new("notepad.exe").arg(subtitles_of(file)).spawn();
+                    edit(&subtitles_of(file));
                 }
                 key(3, "Refaire la vidéo").then(|| (source.clone(), *lang))
             }
@@ -579,10 +579,39 @@ fn explorer(raw: &str) {
     let _ = Command::new("explorer.exe").raw_arg(raw).spawn();
 }
 
+#[cfg(windows)]
+fn open(file: &Path) {
+    explorer(&format!("\"{}\"", file.display()));
+}
+
+#[cfg(windows)]
+fn show_in_folder(file: &Path) {
+    explorer(&format!("/select,\"{}\"", file.display()));
+}
+
+#[cfg(windows)]
+fn edit(file: &Path) {
+    let _ = Command::new("notepad.exe").arg(file).spawn();
+}
+
 #[cfg(not(windows))]
-fn explorer(raw: &str) {
-    let path = raw.trim_start_matches("/select,").trim_matches('"');
-    let _ = Command::new("xdg-open").arg(path).spawn();
+fn open(file: &Path) {
+    let _ = Command::new("xdg-open").arg(file).spawn();
+}
+
+#[cfg(not(windows))]
+fn show_in_folder(file: &Path) {
+    open(file.parent().unwrap_or(file));
+}
+
+#[cfg(not(windows))]
+fn edit(file: &Path) {
+    open(file);
+}
+
+/// Le champ contient un fichier du PC plutôt qu'un lien.
+fn is_path(text: &str) -> bool {
+    text.contains('\\') || text.trim_start().starts_with('/')
 }
 
 /// Chemin d'une vidéo du PC, collé ou reçu en argument.
