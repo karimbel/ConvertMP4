@@ -165,6 +165,19 @@ pub fn draw(painter: &Painter, pictures: &Pictures, reels: &Reels) {
     painter.image(pictures.shell.id(), whole, uv, Color32::WHITE);
 }
 
+/// Efface du dessin la fente du lien et le logo MP4, inutiles pendant l'installation.
+pub fn hide_controls(painter: &Painter, pictures: &Pictures) {
+    // Les mêmes stries, prises 75 rangs plus bas sur la coque.
+    let slot = area(62.0, 138.5, 1040.0, 112.0);
+    let source = area(62.0, 138.5 + 75.0 * 8.2, 1040.0, 112.0);
+    let uv = Rect::from_min_max(
+        (source.min.to_vec2() / SIZE).to_pos2(),
+        (source.max.to_vec2() / SIZE).to_pos2(),
+    );
+    painter.image(pictures.shell.id(), slot, uv, Color32::WHITE);
+    painter.rect_filled(area(530.0, 602.0, 104.0, 59.0), 0.0, Color32::from_rgb(0xFD, 0xFD, 0xFD));
+}
+
 /// Ce qu'on voit derrière une vitre ; la coque percée posée dessus en donne la forme.
 fn glass(painter: &Painter, pictures: &Pictures, glass: Rect, center: Pos2, tape: f32, angle: f32) {
     let painter = painter.with_clip_rect(glass.intersect(painter.clip_rect()));

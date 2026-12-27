@@ -249,14 +249,28 @@ impl eframe::App for App {
             pictures.sharpen(ui.ctx());
             cassette::draw(ui.painter(), pictures, &self.reels);
             cassette::window_buttons(ui);
-            let leaving = matches!(state, State::Uninstall(..) | State::Removed);
-            ui.add_enabled_ui(!busy && !leaving, |ui| {
-                self.show_slot(ui);
-                self.show_quality(ui);
-            });
+            if setting_up(&state) {
+                cassette::hide_controls(ui.painter(), pictures);
+            } else {
+                ui.add_enabled_ui(!busy, |ui| {
+                    self.show_slot(ui);
+                    self.show_quality(ui);
+                });
+            }
             self.show_state(ui, &state);
         });
     }
+}
+
+/// Installation ou désinstallation : ni lien ni qualité à choisir.
+fn setting_up(state: &State) -> bool {
+    matches!(
+        state,
+        State::Install(_)
+            | State::Uninstall(..)
+            | State::Removed
+            | State::Busy(Stage::Installing(..) | Stage::Removing)
+    )
 }
 
 /// Part de la bande déjà passée à droite ; la traduction compte pour un seul trajet.
@@ -281,7 +295,7 @@ impl App {
     /// Vidéo glissée dans la fenêtre, ou lien collé n'importe où.
     fn receive(&mut self, ui: &mut egui::Ui) {
         let state = self.state.lock().unwrap().clone();
-        if matches!(state, State::Busy(_) | State::Uninstall(..) | State::Removed) {
+        if matches!(state, State::Busy(_)) || setting_up(&state) {
             return;
         }
         let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
