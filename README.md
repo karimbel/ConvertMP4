@@ -127,7 +127,11 @@ Les vidéos privées ne sont pas accessibles. Vimeo réserve ses vidéos aux per
 - Sinon, la conversion utilise la carte graphique (NVIDIA, Intel ou AMD) si elle est disponible.
 - Plusieurs vidéos sont traitées en parallèle.
 
+## Ce que vous pouvez télécharger
+
 Ne téléchargez que des vidéos que vous avez le droit de copier.
+
+Les conditions d'utilisation de nombreux sites, dont YouTube, interdisent le téléchargement sans leur autorisation, même pour un usage personnel. ConvertMP4 ne vous donne pas cette autorisation : vérifiez les conditions du site. Il n'est pas prévu pour les contenus protégés par DRM.
 
 ## Merci à
 
